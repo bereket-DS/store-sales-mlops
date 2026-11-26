@@ -29,10 +29,23 @@ first Kaggle upload showed (0.3957 local vs 0.4193 on Kaggle).
 
     python -m src.bereket.train --model lgbm --backtest 4
 
-Best Kaggle result so far (0.38511): horizon LightGBM + 20% ETS -
+Kaggle 0.38511: horizon LightGBM + 20% ETS -
     python -m src.bereket.train --model blend --submit --horizons 4,8,12,16 \
         --learning-rate 0.02 --num-boost-round 8000 --train-start 2014-01-01 \
         --blend-weights 0.8,0.2
+
+Best Kaggle result so far (0.38426, backtest 0.37872): 5 LightGBMs + ETS,
+saved with --save-preds and blended by src/bereket/blend_preds.py. Same
+options as above (C) for each run, with --submit (or --backtest 4 to score):
+    C="--horizons 4,8,12,16 --learning-rate 0.02 --num-boost-round 8000 --train-start 2014-01-01"
+    python -m src.bereket.train --model lgbm $C --lgbm seed=42   --save-preds seed42.parquet
+    python -m src.bereket.train --model lgbm $C --lgbm seed=7    --save-preds seed7.parquet
+    python -m src.bereket.train --model lgbm $C --lgbm seed=2026 --save-preds seed2026.parquet
+    python -m src.bereket.train --model lgbm $C --save-preds short.parquet \
+        --drop-features 'sales_lag_364|sales_roll_mean_56|log_roll_mean_(56|112)|log_ewm_0\\.1'
+    python -m src.bereket.train --model lgbm $C --save-preds long.parquet \
+        --drop-features 'sales_lag_([0-9]|1[0-9]|2[01])|sales_roll_mean_(7|14)|log_roll_mean_(7|14)|log_ewm_0\\.3'
+    python -m src.bereket.train --model ets  $C --save-preds ets.parquet
 """
 
 from __future__ import annotations
@@ -41,6 +54,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -593,6 +607,7 @@ def main() -> None:
                         help="score N 16-day windows ending with the validation window, and average them")
     parser.add_argument("--save-preds", type=Path, metavar="PARQUET",
                         help="save inner + target predictions of every window (for offline blending)")
+    parser.add_argument("--drop-features", default="", help="regex: feature names to leave out")
     parser.add_argument("--no-mlflow", action="store_true", help="don't log the run")
     parser.add_argument("--no-register", action="store_true",
                         help="log the run but don't save/register the model")
@@ -616,6 +631,10 @@ def main() -> None:
         raise SystemExit(f"--horizons must be increasing and end with {HORIZON_DAYS}")
     raw = load_prepared(args.processed_dir)
     frames = [(L, *build_features(raw.copy(), min_lag=L)) for L in args.horizons]
+    if args.drop_features:
+        frames = [(L, df, [f for f in feats if not re.fullmatch(args.drop_features, f)]) for L, df, feats in frames]
+        for L, _, feats in frames:
+            log.info("drop-features: L=%d keeps %d features: %s", L, len(feats), feats)
     features = frames[-1][2]
 
     if args.backtest:
