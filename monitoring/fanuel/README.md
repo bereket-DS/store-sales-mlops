@@ -1,24 +1,33 @@
-# Monitoring & Observability Stack (Fanuel)
+# Monitoring and Observability Stack
 
-This directory contains the complete **Application Logging & Monitoring** implementation for the Store Sales forecasting model. It fulfills the observability requirements by tracking infrastructure health, API metrics, and Machine Learning-specific performance (latency and predictions).
+This directory contains the complete **Application Logging & Monitoring** implementation for the Store Sales forecasting model. It fulfills the observability requirements by tracking infrastructure health, API metrics, and Machine Learning-specific performance (latency, predictions, and model interpretability).
 
 ---
 
 ## 📁 Folder Structure
 
+### 🧠 Core Application & Configuration
 *   **`api.py`**: The FastAPI application that serves the trained LightGBM `.pkl` model, instrumented with Prometheus metrics and Loki logging.
 *   **`prometheus.yml`**: Configuration telling Prometheus where to scrape the API metrics.
 *   **`datasources.yml`**: Grafana provisioning file to automatically connect Prometheus and Loki.
 *   **`dashboards.yml`**: Grafana provisioning file to automatically load the dashboard JSON.
 *   **`grafana_dashboard.json`**: The exported blueprint of the 5-panel observability dashboard.
 *   **`grafana_dashboard.md`**: A detailed technical report describing each visualization and its importance.
+
+### 📊 EDA and Model Interpretability Artifacts
+*   **`dataset_volumes.png`**: Business insight plot showing the volume of the merged relational datasets.
+*   **`sales_distribution.png`**: Business insight plot justifying the log-transformation of the target variable.
+*   **`feature_importance.png`**: A plot showing the top 10 factors driving sales predictions based on LightGBM's information gain.
+*   **`submission_distribution.png`**: A sanity-check plot showing the distribution of the final predicted sales for the test window.
+
+### 📈 Drift Monitoring
 *   **`drift_report.py`**: A script that generates offline data drift and prediction distribution analysis.
 *   **`distribution_drift.png`**: The generated plot comparing training vs. validation distributions.
 *   **`dashboard_images/`**: Folder containing screenshots of the live Grafana dashboard for the final report.
 
 ---
 
-##  How to Run the Monitoring Stack
+## 🚀 How to Run the Monitoring Stack
 
 The entire stack (API, Prometheus, Grafana, Loki) is containerized using Docker. 
 
@@ -41,7 +50,7 @@ Once running, the services are available at:
 
 Note: The Grafana data sources and dashboard are auto-provisioned. When you log in, simply navigate to
       
-      Dashboards -> Fanuel -> Fanuel API Monitoring to see the live metrics.
+      Dashboards -> Fanuel -> (Fanuel API Monitoring) to see the live metrics.
 
 ---
 
