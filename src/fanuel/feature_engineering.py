@@ -1,10 +1,7 @@
-"""
-Feature engineering for Fanuel's model.
-Creates holiday flags and safe 16-day shifted rolling features.
-"""
-
+import numpy as np
 import pandas as pd
 from src.fanuel.data_loader import HORIZON_DAYS, TARGET, check_lags
+
 
 def compute_is_holiday(df, stores, holidays):
     """Merges national, regional, and local holidays, excluding transferred ones."""
@@ -15,11 +12,9 @@ def compute_is_holiday(df, stores, holidays):
 
     national_df = real_holidays[real_holidays["locale"] == "National"][["date"]].drop_duplicates()
     national_df["is_national_holiday"] = 1
-
     regional_df = (real_holidays[real_holidays["locale"] == "Regional"][["date", "locale_name"]]
                    .drop_duplicates().rename(columns={"locale_name": "state"}))
     regional_df["is_regional_holiday"] = 1
-
     local_df = (real_holidays[real_holidays["locale"] == "Local"][["date", "locale_name"]]
                 .drop_duplicates().rename(columns={"locale_name": "city"}))
     local_df["is_local_holiday"] = 1
@@ -34,25 +29,49 @@ def compute_is_holiday(df, stores, holidays):
     return (flags.sum(axis=1) > 0).astype(int)
 
 
-def add_safe_rolling_features(data):
+def add_safe_rolling_features(data, oil, transactions):
     """Calculates rolling stats shifted by HORIZON_DAYS to prevent leakage."""
     print(f"Calculating rolling features with shift={HORIZON_DAYS} (No Leakage)...")
-    df = data.sort_values(["store_nbr", "family", "date"]).copy()
-    check_lags([HORIZON_DAYS])  # Enforce contract rule
 
-    # Group only by store & family for overall rolling averages
+    df = data.copy()
+
+    # 🔥 NEW: Merge Oil and Transactions
+    df = df.merge(oil.rename(columns={"dcoilwtico": "oil_price"}), on="date", how="left")
+    df["oil_price"] = df["oil_price"].ffill().bfill()
+    df = df.merge(transactions, on=["date", "store_nbr"], how="left")
+
+    df = df.sort_values(["store_nbr", "family", "date"]).copy()
+    check_lags([HORIZON_DAYS])
+
     g = df.groupby(["store_nbr", "family"])[TARGET]
 
-    # Shift by 16 days BEFORE rolling to ensure we only use past data
+    # 1. Existing rolling features
     df["recent_mean_4w"] = g.transform(lambda s: s.shift(HORIZON_DAYS).rolling(28, min_periods=1).mean())
     df["recent_mean_8w"] = g.transform(lambda s: s.shift(HORIZON_DAYS).rolling(56, min_periods=1).mean())
     df["recent_mean_12w"] = g.transform(lambda s: s.shift(HORIZON_DAYS).rolling(84, min_periods=1).mean())
 
-    # Group by store, family, AND day_of_week for the dow-specific average
     gd = df.groupby(["store_nbr", "family", df["date"].dt.day_of_week])[TARGET]
     df["recent_mean_dow"] = gd.transform(lambda s: s.shift(HORIZON_DAYS).rolling(4, min_periods=1).mean())
 
-    stat_cols = ["recent_mean_4w", "recent_mean_8w", "recent_mean_12w", "recent_mean_dow"]
+    # 🔥 NEW: Log-Rolling Means
+    df["log_sales"] = np.log1p(df[TARGET])
+    g_log = df.groupby(["store_nbr", "family"])["log_sales"]
+    df["log_roll_mean_28"] = g_log.transform(lambda s: s.shift(HORIZON_DAYS).rolling(28, min_periods=1).mean())
+    df["log_roll_mean_56"] = g_log.transform(lambda s: s.shift(HORIZON_DAYS).rolling(56, min_periods=1).mean())
+
+    # 🔥 NEW: Zero Fraction
+    df["is_zero"] = (df[TARGET] == 0).astype(int)
+    g_zero = df.groupby(["store_nbr", "family"])["is_zero"]
+    df["zero_frac_56"] = g_zero.transform(lambda s: s.shift(HORIZON_DAYS).rolling(56, min_periods=1).mean())
+
+    # 🔥 NEW: Transactions Lag
+    g_trans = df.groupby(["store_nbr", "family"])
+    df["transactions_lag_16"] = g_trans["transactions"].shift(HORIZON_DAYS)
+
+    stat_cols = [
+        "recent_mean_4w", "recent_mean_8w", "recent_mean_12w", "recent_mean_dow",
+        "log_roll_mean_28", "log_roll_mean_56", "zero_frac_56", "transactions_lag_16", "oil_price"
+    ]
     df[stat_cols] = df[stat_cols].fillna(0)
     return df
 
@@ -73,10 +92,15 @@ def build_features(df, stores, holidays, train_categories=None):
         "year": df["date"].dt.year,
         "month": df["date"].dt.month,
         "day": df["date"].dt.day,
-        "weekday": df["date"].dt.day_of_week,  # Pandas updated API
+        "weekday": df["date"].dt.day_of_week,
     })
 
-    for col in ["recent_mean_4w", "recent_mean_8w", "recent_mean_12w", "recent_mean_dow"]:
+    # Add all historical features
+    feature_cols = [
+        "recent_mean_4w", "recent_mean_8w", "recent_mean_12w", "recent_mean_dow",
+        "log_roll_mean_28", "log_roll_mean_56", "zero_frac_56", "transactions_lag_16", "oil_price"
+    ]
+    for col in feature_cols:
         feat[col] = df[col].values if col in df.columns else 0
 
     feat["is_holiday"] = compute_is_holiday(df, stores, holidays).values

@@ -8,21 +8,26 @@ stages:
       size: 124419555
       nfiles: 6
     - path: src/common/evaluate.py
+      hash: md5
       md5: 9c010a1c1e8f875da7ae96e31843dd70
       size: 2924
     - path: src/fanuel/data_loader.py
-      md5: ba402b9fd68299d305a5b1fc0cdc3301
-      size: 3995
+      hash: md5
+      md5: 38db242ed8b2c2a3aef43b47a0ee06ea
+      size: 4101
     - path: src/fanuel/feature_engineering.py
-      md5: 8a1aac6a59c6344a5812b436c3f1b1b3
-      size: 3963
+      hash: md5
+      md5: a612c861692d3fa2ca3016b6a5a6bfee
+      size: 5036
     - path: src/fanuel/pipeline.py
-      md5: 0397275d00c6ea7eedfd1e2027554745
-      size: 7119
+      hash: md5
+      md5: 8812b6a0bfe62e76ca0379e2b6ed3086
+      size: 11628
     outs:
     - path: data/processed/fanuel/valid_predictions.parquet
-      md5: 9978981da946dfb268d893e8401d50c3
-      size: 1068952
+      hash: md5
+      md5: ba8215e0d5ad2b6a5f3653e31bcda51c
+      size: 1678779
   submit:
     cmd: python -m src.fanuel.pipeline --submit
     deps:
@@ -31,18 +36,23 @@ stages:
       size: 124419555
       nfiles: 6
     - path: src/common/evaluate.py
+      hash: md5
       md5: 9c010a1c1e8f875da7ae96e31843dd70
       size: 2924
     - path: src/fanuel/data_loader.py
-      md5: ba402b9fd68299d305a5b1fc0cdc3301
-      size: 3995
+      hash: md5
+      md5: 38db242ed8b2c2a3aef43b47a0ee06ea
+      size: 4101
     - path: src/fanuel/feature_engineering.py
-      md5: 8a1aac6a59c6344a5812b436c3f1b1b3
-      size: 3963
+      hash: md5
+      md5: a612c861692d3fa2ca3016b6a5a6bfee
+      size: 5036
     - path: src/fanuel/pipeline.py
-      md5: 0397275d00c6ea7eedfd1e2027554745
-      size: 7119
+      hash: md5
+      md5: 8812b6a0bfe62e76ca0379e2b6ed3086
+      size: 11628
     outs:
     - path: data/processed/fanuel/submission.csv
-      md5: 0cc6997b60d6b5df1e4a2ffb305f71af
-      size: 771418
+      hash: md5
+      md5: 7e5abf9ecfb6f9caf74266bc9b8081f7
+      size: 773842
