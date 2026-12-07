@@ -64,4 +64,4 @@ This implementation includes ML-specific metrics:
 ##  📝 Detailed Report
 For a deep dive into each of the 5 visualizations (including screenshots and technical descriptions), please refer to the grafana_dashboard.md file.
 
-And there an additional full-dashboard pdf page inside Full_grafana_dashboard.pdf file.
+And there is an additional full-dashboard pdf page inside Full_grafana_dashboard.pdf file.
