@@ -24,20 +24,17 @@ def generate_drift_report():
     print(f"Drift Ratio (Pred/Actual): {drift_ratio:.4f}")
 
     # Generate a distribution plot
-    plt.style.use('dark_background')
     plt.figure(figsize=(10, 5))
-    # Changed colors to pop against the dark background
-    plt.hist(np.log1p(df["sales"]), bins=50, alpha=0.7, label="Actual Sales (log1p)", color="dodgerblue")
-    plt.hist(np.log1p(df["pred_sales"]), bins=50, alpha=0.7, label="Predicted Sales (log1p)", color="orange")
-    plt.title("Model Drift Analysis: Actual vs Predicted Distribution", color="white")
-    plt.xlabel("log1p(Sales)", color="white")
-    plt.ylabel("Frequency", color="white")
-    plt.legend(facecolor='black', edgecolor='white', labelcolor='white')
-    plt.grid(color='gray', linestyle='--', linewidth=0.5, alpha=0.5)
+    plt.hist(np.log1p(df["sales"]), bins=50, alpha=0.5, label="Actual Sales (log1p)", color="blue")
+    plt.hist(np.log1p(df["pred_sales"]), bins=50, alpha=0.5, label="Predicted Sales (log1p)", color="orange")
+    plt.title("Actual vs Predicted Sales Distribution (Validation Set)")
+    plt.xlabel("log1p(Sales)")
+    plt.ylabel("Frequency")
+    plt.legend()
 
     # Save plot
     plot_path = OUT_DIR / "distribution_drift.png"
-    plt.savefig(plot_path, bbox_inches='tight', transparent=True)
+    plt.savefig(plot_path)
     print(f"Saved distribution plot to {plot_path}")
 
 
