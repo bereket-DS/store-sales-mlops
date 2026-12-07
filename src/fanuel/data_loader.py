@@ -107,4 +107,11 @@ def load_data():
                 return df
         raise ValueError(f"Could not parse dates for {name}")
 
-    return read("train.csv"), read("test.csv"), read("stores.csv"), read("holidays_events.csv")
+    return (
+        read("train.csv"),
+        read("test.csv"),
+        read("stores.csv"),
+        read("holidays_events.csv"),
+        read("oil.csv"),
+        read("transactions.csv")
+    )
