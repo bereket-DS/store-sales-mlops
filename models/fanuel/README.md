@@ -16,6 +16,18 @@ This directory contains the trained machine learning models for the Store Sales 
 
 ---
 
+## 🕵️ Why is `lgbm_model.pkl` missing from GitHub?
+
+If you look at the repository on GitHub, you will only see `lgbm_model.pkl.dvc`. The actual `.pkl` file is missing. **This is intentional and is a best practice in MLOps.**
+
+Think of Git as a **Library Catalog** and DagsHub as the **Warehouse**:
+*   The **`lgbm_model.pkl`** is the heavy, physical book. It is stored in the Warehouse (DagsHub).
+*   The **`lgbm_model.pkl.dvc`** is the tiny Catalog Card in the library. It tells you *exactly* where to find the book in the warehouse.
+
+Git is designed for text and code, not large binary files. By using DVC, we prevent the Git repository from bloating, while still maintaining perfect reproducibility.
+
+---
+
 ## 🚀 How the Model is Generated
 
 The model in this folder is produced by the main ML pipeline. To retrain and overwrite the model, run the following command from the root of the repository:
