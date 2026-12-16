@@ -7,6 +7,7 @@ the scores in MLflow are comparable.
     python -m src.bereket.train --model lgbm
     python -m src.bereket.train --model ridge
     python -m src.bereket.train --model ets
+    python -m src.bereket.train --model blend                # lgbm + ets, weights on inner
     python -m src.bereket.train --model lgbm --no-mlflow     # quick check, nothing logged
 
 Honest validation: early stopping uses an inner holdout (the last 16 days of
@@ -27,6 +28,24 @@ the N-1 before it) and reports their mean - one window can be lucky, as the
 first Kaggle upload showed (0.3957 local vs 0.4193 on Kaggle).
 
     python -m src.bereket.train --model lgbm --backtest 4
+
+Kaggle 0.38511: horizon LightGBM + 20% ETS -
+    python -m src.bereket.train --model blend --submit --horizons 4,8,12,16 \
+        --learning-rate 0.02 --num-boost-round 8000 --train-start 2014-01-01 \
+        --blend-weights 0.8,0.2
+
+Best Kaggle result so far (0.38426, backtest 0.37872): 5 LightGBMs + ETS,
+saved with --save-preds and blended by src/bereket/blend_preds.py. Same
+options as above (C) for each run, with --submit (or --backtest 4 to score):
+    C="--horizons 4,8,12,16 --learning-rate 0.02 --num-boost-round 8000 --train-start 2014-01-01"
+    python -m src.bereket.train --model lgbm $C --lgbm seed=42   --save-preds seed42.parquet
+    python -m src.bereket.train --model lgbm $C --lgbm seed=7    --save-preds seed7.parquet
+    python -m src.bereket.train --model lgbm $C --lgbm seed=2026 --save-preds seed2026.parquet
+    python -m src.bereket.train --model lgbm $C --save-preds short.parquet \
+        --drop-features 'sales_lag_364|sales_roll_mean_56|log_roll_mean_(56|112)|log_ewm_0\\.1'
+    python -m src.bereket.train --model lgbm $C --save-preds long.parquet \
+        --drop-features 'sales_lag_([0-9]|1[0-9]|2[01])|sales_roll_mean_(7|14)|log_roll_mean_(7|14)|log_ewm_0\\.3'
+    python -m src.bereket.train --model ets  $C --save-preds ets.parquet
 """
 
 from __future__ import annotations
@@ -35,6 +54,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -89,7 +109,8 @@ def fit_predict_lgbm(fit, inner, train, valid, features, args):
     """
     import lightgbm as lgb
 
-    params = {**LGBM_PARAMS, "learning_rate": args.learning_rate, "num_leaves": args.num_leaves}
+    params = {**LGBM_PARAMS, "learning_rate": args.learning_rate, "num_leaves": args.num_leaves,
+              **dict(getattr(args, "lgbm", None) or [])}
     dfit = lgb.Dataset(fit[features], np.log1p(fit[TARGET]), free_raw_data=False)
     dinner = lgb.Dataset(inner[features], np.log1p(inner[TARGET]), reference=dfit)
     booster = lgb.train(
@@ -321,6 +342,65 @@ def fit_predict_ets(fit, inner, train, valid, features, args):
 MODELS = {"lgbm": fit_predict_lgbm, "ridge": fit_predict_ridge, "ets": fit_predict_ets}
 
 
+# Blend: a weighted average of several models above. Each model makes
+# different mistakes (LightGBM is weak where ETS is strong and back), so the
+# average can beat the best single one.
+BLEND_STEP = 0.05
+
+
+def weight_grid(n: int, step: float = BLEND_STEP) -> list[tuple[float, ...]]:
+    """Every way to split 1.0 over n models in steps of `step`."""
+    from itertools import product
+
+    units = int(round(1 / step))
+    return [tuple(k * step for k in combo) for combo in product(range(units + 1), repeat=n)
+            if sum(combo) == units]
+
+
+def blend(preds: list[np.ndarray], weights) -> np.ndarray:
+    """Weighted mean in log1p space - the scale RMSLE measures errors on."""
+    logs = np.stack([np.log1p(np.clip(p, 0.0, None)) for p in preds])
+    return np.expm1(np.tensordot(np.asarray(weights), logs, axes=1))
+
+
+def fit_predict_blend(fit, inner, train, valid, features, args):
+    """Run each model in --blend-models, pick the weights on the inner holdout.
+
+    Caveat: LightGBM early-stops on the inner holdout, so its inner
+    predictions look a little better than they really are - the chosen
+    weights lean slightly towards LightGBM.
+    """
+    names = args.blend_models
+    runs = {name: MODELS[name](fit, inner, train, valid, features, args) for name in names}
+    zeros = zero_series(fit, args.zero_days)
+
+    def inner_score(weights):
+        pred = blend([runs[n][0] for n in names], weights)
+        return rmsle(inner[TARGET], apply_zero_rule(inner, pred, zeros))
+
+    for name in names:
+        log.info("blend: %-5s alone, inner RMSLE %.5f", name, inner_score([n == name for n in names]))
+    if args.blend_weights:
+        if len(args.blend_weights) != len(names) or abs(sum(args.blend_weights) - 1) > 1e-9:
+            raise SystemExit("--blend-weights needs one weight per --blend-models entry, summing to 1")
+        weights = tuple(args.blend_weights)
+    else:
+        weights = min(weight_grid(len(names)), key=inner_score)
+    log.info("blend: weights %s, inner RMSLE %.5f",
+             ", ".join(f"{n} {w:.2f}" for n, w in zip(names, weights)), inner_score(weights))
+
+    pred_inner = blend([runs[n][0] for n in names], weights)
+    pred_valid = blend([runs[n][1] for n in names], weights)
+    params = {f"w_{n}": round(w, 2) for n, w in zip(names, weights)}
+    params["blend_models"] = ",".join(names)
+    for name in names:
+        params.update({f"{name}.{k}": v for k, v in runs[name][2].items()})
+    return pred_inner, pred_valid, params, None, None
+
+
+MODELS["blend"] = fit_predict_blend
+
+
 # ---------------------------------------------------------------- helpers
 
 def registered_name(model: str) -> str:
@@ -381,18 +461,54 @@ def windows(df: pd.DataFrame, train_start: pd.Timestamp, shift_days: int) -> tup
     return train.loc[train["date"] < inner_start], train.loc[train["date"] >= inner_start], train, target
 
 
-def run_window(df: pd.DataFrame, features: list[str], args, shift_days: int) -> dict:
-    """Fit on one window and predict its target 16 days; score it if labels exist."""
-    fit, inner, train, target = windows(df, args.train_start, shift_days)
+def run_window(frames: list[tuple[int, pd.DataFrame, list[str]]], args, shift_days: int) -> dict:
+    """Fit on one window and predict its 16 target days; score them if labels exist.
+
+    `frames` is [(L, feature frame, feature names)], sorted by L, the last
+    one L = 16. With one frame this is a plain run. With several (horizon
+    models, --horizons), the model is fitted once per frame and frame L only
+    predicts the forecast days h with previous L < h <= L - so a day never
+    uses a feature newer than its distance from the last known day.
+    """
+    def split(df):
+        fit, inner, train, target = windows(df, args.train_start, shift_days)
+        # closed store-days (whole store sold 0) are not learnable - don't fit
+        # on them. Scored windows (inner, target) keep every row (contract).
+        if "store_closed" in df:
+            fit, train = (part.loc[part["store_closed"].eq(0)] for part in (fit, train))
+        return fit, inner, train, target
+
+    fit, inner, train, target = split(frames[-1][1])
     log.info(
         "fit %s .. %s (%d rows) | inner %s .. %s (%d) | target %s .. %s (%d)",
         fit["date"].min().date(), fit["date"].max().date(), len(fit),
         inner["date"].min().date(), inner["date"].max().date(), len(inner),
         target["date"].min().date(), target["date"].max().date(), len(target),
     )
-    pred_inner, pred, params, importance, final_model = MODELS[args.model](
-        fit, inner, train, target, features, args
-    )
+    h_inner = (inner["date"] - fit["date"].max()).dt.days.to_numpy()
+    h_target = (target["date"] - train["date"].max()).dt.days.to_numpy()
+    pred_inner, pred = np.full(len(inner), np.nan), np.full(len(target), np.nan)
+
+    lower = 0
+    for L, df, features in frames:
+        fit_l, inner_l, train_l, target_l = split(df)
+        if not (inner_l.index.equals(inner.index) and target_l.index.equals(target.index)):
+            raise AssertionError(f"horizon frame L={L} rows do not line up with the L=16 frame")
+        if len(frames) > 1:
+            log.info("horizon L=%d: predicts forecast days %d..%d", L, lower + 1, L)
+        pi, pv, params, importance, final_model = MODELS[args.model](
+            fit_l, inner_l, train_l, target_l, features, args
+        )
+        for out, new, h in ((pred_inner, pi, h_inner), (pred, pv, h_target)):
+            mask = (h > lower) & (h <= L)
+            out[mask] = new[mask]
+        lower = L
+    if np.isnan(pred).any() or np.isnan(pred_inner).any():
+        raise AssertionError("some forecast days were not covered by any horizon bucket")
+    if len(frames) > 1:
+        params = {**params, "horizons": ",".join(str(L) for L, *_ in frames)}
+        final_model = None          # several models - nothing single to register
+
     # zero rule: decided from data before each window only
     pred_inner = apply_zero_rule(inner, pred_inner, zero_series(fit, args.zero_days))
     zeros = zero_series(train, args.zero_days)
@@ -402,11 +518,28 @@ def run_window(df: pd.DataFrame, features: list[str], args, shift_days: int) -> 
     labelled = target[TARGET].notna().all()
     return {
         "fit": fit, "inner": inner, "train": train, "target": target, "pred": pred,
+        "pred_inner": pred_inner,
         "score_inner": rmsle(inner[TARGET], pred_inner),
         "score": rmsle(target[TARGET], pred) if labelled else None,
         "params": params, "importance": importance, "final_model": final_model,
         "n_zero_series": len(zeros),
     }
+
+
+def save_predictions(results: list[dict], path: Path) -> None:
+    """One row per (window, part, date, store, family) with sales and pred."""
+    parts = []
+    for r in results:
+        window = r["target"]["date"].min().date().isoformat()
+        for part, frame, pred in (("inner", r["inner"], r["pred_inner"]), ("target", r["target"], r["pred"])):
+            parts.append(pd.DataFrame({
+                "window": window, "part": part, "date": frame["date"].to_numpy(),
+                "store_nbr": frame["store_nbr"].astype("int64").to_numpy(),
+                "family": frame["family"].astype(str).to_numpy(),
+                "id": frame["id"].to_numpy(), "sales": frame[TARGET].to_numpy(), "pred": pred,
+            }))
+    pd.concat(parts, ignore_index=True).to_parquet(path)
+    log.info("predictions saved: %s", path)
 
 
 def write_submission(test: pd.DataFrame, pred: np.ndarray, model: str) -> Path:
@@ -447,6 +580,9 @@ def main() -> None:
                         help="predict 0 for series with no sales in the last N training days")
     parser.add_argument("--learning-rate", type=float, default=LGBM_PARAMS["learning_rate"])
     parser.add_argument("--num-leaves", type=int, default=LGBM_PARAMS["num_leaves"])
+    parser.add_argument("--lgbm", type=lambda kv: (kv.split("=")[0], yaml.safe_load(kv.split("=", 1)[1])),
+                        action="append", metavar="KEY=VALUE",
+                        help="extra LightGBM parameter, repeatable (e.g. --lgbm min_data_in_leaf=300)")
     parser.add_argument("--num-boost-round", type=int, default=3000)
     parser.add_argument("--early-stopping", type=int, default=100)
     parser.add_argument("--alphas", type=lambda s: [float(a) for a in s.split(",")],
@@ -454,14 +590,24 @@ def main() -> None:
                         help="ridge: comma-separated alphas to try on the inner holdout")
     parser.add_argument("--ets-days", type=int, default=728,
                         help="ets: fit each series on its last N days")
+    parser.add_argument("--blend-models", type=lambda s: s.split(","), default=["lgbm", "ets"],
+                        help="blend: comma-separated models to average, weights chosen on the inner holdout")
+    parser.add_argument("--blend-weights", type=lambda s: [float(w) for w in s.split(",")],
+                        help="blend: fixed weights (e.g. 0.8,0.2) instead of choosing them on the inner holdout")
     parser.add_argument("--ets-trend", choices=["add", "none"], default="add",
                         help="ets: damped additive trend, or no trend")
     parser.add_argument("--no-refit", action="store_true",
                         help="score validation with the early-stopped model instead of refitting on all of train")
     parser.add_argument("--submit", action="store_true",
                         help="train up to 08-15 and write a Kaggle submission for 08-16 .. 08-31")
+    parser.add_argument("--horizons", type=lambda s: [int(x) for x in s.split(",")], default=[16],
+                        help="horizon models, e.g. 4,8,12,16: one model per bucket of forecast days, "
+                             "each on features from >= L days back (must end with 16)")
     parser.add_argument("--backtest", type=int, default=0, metavar="N",
                         help="score N 16-day windows ending with the validation window, and average them")
+    parser.add_argument("--save-preds", type=Path, metavar="PARQUET",
+                        help="save inner + target predictions of every window (for offline blending)")
+    parser.add_argument("--drop-features", default="", help="regex: feature names to leave out")
     parser.add_argument("--no-mlflow", action="store_true", help="don't log the run")
     parser.add_argument("--no-register", action="store_true",
                         help="log the run but don't save/register the model")
@@ -481,12 +627,20 @@ def main() -> None:
         raise SystemExit("--backtest and --submit don't go together")
 
     start = time.perf_counter()
-    df, features = build_features(load_prepared(args.processed_dir))
+    if args.horizons != sorted(set(args.horizons)) or args.horizons[-1] != HORIZON_DAYS:
+        raise SystemExit(f"--horizons must be increasing and end with {HORIZON_DAYS}")
+    raw = load_prepared(args.processed_dir)
+    frames = [(L, *build_features(raw.copy(), min_lag=L)) for L in args.horizons]
+    if args.drop_features:
+        frames = [(L, df, [f for f in feats if not re.fullmatch(args.drop_features, f)]) for L, df, feats in frames]
+        for L, _, feats in frames:
+            log.info("drop-features: L=%d keeps %d features: %s", L, len(feats), feats)
+    features = frames[-1][2]
 
     if args.backtest:
         # oldest window first; the last one is the frozen validation window
         shifts = [-HORIZON_DAYS * k for k in reversed(range(args.backtest))]
-        results = [run_window(df, features, args, shift) for shift in shifts]
+        results = [run_window(frames, args, shift) for shift in shifts]
         for r in results:
             log.info("backtest %s .. %s: RMSLE %.5f (inner %.5f)", r["target"]["date"].min().date(),
                      r["target"]["date"].max().date(), r["score"], r["score_inner"])
@@ -495,9 +649,11 @@ def main() -> None:
                  len(scores), scores.mean(), scores.std())
         res = results[-1]
     else:
-        res = run_window(df, features, args, HORIZON_DAYS if args.submit else 0)
+        res = run_window(frames, args, HORIZON_DAYS if args.submit else 0)
         results = [res]
 
+    if args.save_preds:
+        save_predictions(results, args.save_preds)
     fit, inner, train, valid = res["fit"], res["inner"], res["train"], res["target"]
     score_inner, score, zeros = res["score_inner"], res["score"], res["n_zero_series"]
     importance, final_model, model_params = res["importance"], res["final_model"], res["params"]
@@ -543,6 +699,7 @@ def main() -> None:
             "zero_days": args.zero_days,
             "n_features": len(features),
             "backtest_windows": args.backtest,
+            "horizons": ",".join(map(str, args.horizons)),
             "raw_data_md5": raw_data_md5(),
         })
         metrics = {"rmsle_inner": score_inner, "n_zero_series": zeros, "minutes": minutes}
