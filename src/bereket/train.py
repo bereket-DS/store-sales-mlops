@@ -78,6 +78,7 @@ from src.common.evaluate import (
 EXPERIMENT = "store-sales-bereket"
 KEYS = ["store_nbr", "family"]
 REPO_ROOT = Path(__file__).resolve().parents[2]
+REPORTS_DIR = REPO_ROOT / "reports" / "bereket"
 
 log = logging.getLogger("bereket.train")
 
@@ -538,19 +539,22 @@ def save_predictions(results: list[dict], path: Path) -> None:
                 "family": frame["family"].astype(str).to_numpy(),
                 "id": frame["id"].to_numpy(), "sales": frame[TARGET].to_numpy(), "pred": pred,
             }))
+    path.parent.mkdir(parents=True, exist_ok=True)
     pd.concat(parts, ignore_index=True).to_parquet(path)
     log.info("predictions saved: %s", path)
 
 
-def write_submission(test: pd.DataFrame, pred: np.ndarray, model: str) -> Path:
+def write_submission(test: pd.DataFrame, pred: np.ndarray, path: Path) -> Path:
     """Kaggle format: id,sales - one row per test id, nothing missing."""
-    sample = pd.read_csv(REPO_ROOT / "data" / "raw" / "sample_submission.csv", usecols=["id"])
+    # test.csv has exactly the ids Kaggle expects (the same as sample_submission.csv,
+    # which the team's shared data/raw no longer tracks)
+    sample = pd.read_csv(REPO_ROOT / "data" / "raw" / "test.csv", usecols=["id"])
     sub = pd.DataFrame({"id": test["id"].astype("int64").to_numpy(), "sales": pred})
     if len(sub) != len(sample) or set(sub["id"]) != set(sample["id"]):
-        raise ValueError(f"submission ids do not match sample_submission.csv ({len(sub)} rows)")
+        raise ValueError(f"submission ids do not match test.csv ({len(sub)} rows)")
     if sub["sales"].isna().any() or (sub["sales"] < 0).any():
         raise ValueError("submission has missing or negative sales")
-    path = REPO_ROOT / "reports" / "bereket" / f"submission_{model}.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
     sub.sort_values("id").to_csv(path, index=False)
     return path
 
@@ -600,6 +604,8 @@ def main() -> None:
                         help="score validation with the early-stopped model instead of refitting on all of train")
     parser.add_argument("--submit", action="store_true",
                         help="train up to 08-15 and write a Kaggle submission for 08-16 .. 08-31")
+    parser.add_argument("--submission", type=Path, metavar="CSV",
+                        help="submit: where to write the CSV (default reports/bereket/submission_<model>.csv)")
     parser.add_argument("--horizons", type=lambda s: [int(x) for x in s.split(",")], default=[16],
                         help="horizon models, e.g. 4,8,12,16: one model per bucket of forecast days, "
                              "each on features from >= L days back (must end with 16)")
@@ -661,8 +667,9 @@ def main() -> None:
     log.info("RMSLE inner holdout: %.5f", score_inner)
     submission = None
     if args.submit:
-        submission = write_submission(valid, res["pred"], args.model)
-        log.info("submission written: %s   [%.1f min]", submission.relative_to(REPO_ROOT), minutes)
+        submission = write_submission(valid, res["pred"], args.submission
+                                      or REPORTS_DIR / f"submission_{args.model}.csv")
+        log.info("submission written: %s   [%.1f min]", submission, minutes)
         log.info("no local score for the test window - upload to Kaggle for one")
     else:
         log.info("RMSLE on validation (%s .. %s): %.5f   [%.1f min]",

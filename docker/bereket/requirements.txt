@@ -1,0 +1,13 @@
+# What src/bereket needs to run (prepare, train, blend) - also the base for my Docker image.
+# Lower bounds = tested here (Python 3.12, 2026-12): pandas 3.1, numpy 2.5,
+# lightgbm 4.7, scikit-learn 1.9, statsmodels 0.15, mlflow 3.17, dvc 3.67.
+pandas>=2.1,<4
+numpy>=1.26,<3
+pyarrow>=14
+pyyaml>=6
+python-dotenv>=1
+lightgbm>=4.6,<5        # main model
+scikit-learn>=1.4,<2    # Ridge model
+statsmodels>=0.14,<1    # ETS / Holt-Winters model
+mlflow>=2.14,<4         # experiment tracking (DagsHub)
+dvc>=3.50,<4            # pipeline: dvc repro pipelines/bereket/dvc.yaml

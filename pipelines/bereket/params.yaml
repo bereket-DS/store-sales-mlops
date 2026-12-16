@@ -1,0 +1,21 @@
+# Settings for my DVC pipeline (dvc.yaml in this folder).
+# Change a value here and `dvc repro pipelines/bereket/dvc.yaml` reruns only
+# the stages that use it.
+
+train:                        # options for every model run (validation and submission)
+  train_start: '2014-01-01'   # older rows are dropped from fitting
+  horizons: 4,8,12,16         # one LightGBM per bucket of forecast days
+  learning_rate: 0.02
+  num_boost_round: 8000       # upper limit - early stopping picks the real number
+
+# The blend: one model run per member, then a weighted average in log space.
+# Weights are relative: seeds 1+1+1, short 3, long 3 = 80 %, ETS 2.25 = 20 %.
+# drop = regex of features the member leaves out ('' = keep all):
+#   short = no long lags/rolls, long = no short lags/rolls.
+members:
+  seed42:   {model: lgbm, seed: 42,   weight: 1,    drop: ''}
+  seed7:    {model: lgbm, seed: 7,    weight: 1,    drop: ''}
+  seed2026: {model: lgbm, seed: 2026, weight: 1,    drop: ''}
+  short:    {model: lgbm, seed: 42,   weight: 3,    drop: 'sales_lag_364|sales_roll_mean_56|log_roll_mean_(56|112)|log_ewm_0\.1'}
+  long:     {model: lgbm, seed: 42,   weight: 3,    drop: 'sales_lag_([0-9]|1[0-9]|2[01])|sales_roll_mean_(7|14)|log_roll_mean_(7|14)|log_ewm_0\.3'}
+  ets:      {model: ets,  seed: 42,   weight: 2.25, drop: ''}

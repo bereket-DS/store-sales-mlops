@@ -1,0 +1,141 @@
+# My pipeline: rebuilds the best Kaggle submission (0.38426) from the raw data.
+#
+#   dvc repro pipelines/bereket/dvc.yaml     # run every stage whose inputs changed
+#   dvc metrics show                         # validation RMSLE of the blend
+#   dvc dag pipelines/bereket/dvc.yaml       # draw the stages
+#
+#   prepare ─┬─ validate@<member> x6 ── blend_validate ── metrics.json  (score 07-31..08-15)
+#            └─ submit@<member>   x6 ── blend_submit   ── submission.csv (upload to Kaggle)
+#
+# Settings (model options, members, weights) are in params.yaml next to this file.
+# A full run takes about 2-2.5 h (12 model runs); later runs only redo what changed.
+# Model runs use --no-mlflow: the scores live in metrics.json (tracked by git),
+# so a pipeline run never logs or registers anything on DagsHub.
+
+stages:
+  prepare:
+    wdir: ../..
+    cmd: python -m src.bereket.prepare
+    deps:
+      - data/raw
+      - src/bereket/prepare.py
+      - src/common/evaluate.py
+    outs:
+      - data/processed/bereket/train.parquet
+      - data/processed/bereket/test.parquet
+
+  # each member on the validation window 2017-07-31 .. 08-15 (tuned on 07-15 .. 07-30)
+  validate:
+    foreach: ${members}
+    do:
+      wdir: ../..
+      cmd: >-
+        python -m src.bereket.train --no-mlflow --model ${item.model}
+        --train-start ${train.train_start} --horizons ${train.horizons}
+        --learning-rate ${train.learning_rate} --num-boost-round ${train.num_boost_round}
+        --lgbm seed=${item.seed} --drop-features '${item.drop}'
+        --save-preds data/processed/bereket/preds/valid/${key}.parquet
+      deps:
+        - data/processed/bereket/train.parquet
+        - data/processed/bereket/test.parquet
+        - src/bereket/features.py
+        - src/bereket/train.py
+        - src/common/evaluate.py
+      params:
+        - pipelines/bereket/params.yaml:
+            - train
+            - members.${key}.model
+            - members.${key}.seed
+            - members.${key}.drop
+      outs:
+        - data/processed/bereket/preds/valid/${key}.parquet
+
+  blend_validate:
+    wdir: ../..
+    cmd: >-
+      python -m src.bereket.blend_preds --metrics pipelines/bereket/metrics.json
+      data/processed/bereket/preds/valid/seed42.parquet:${members.seed42.weight}
+      data/processed/bereket/preds/valid/seed7.parquet:${members.seed7.weight}
+      data/processed/bereket/preds/valid/seed2026.parquet:${members.seed2026.weight}
+      data/processed/bereket/preds/valid/short.parquet:${members.short.weight}
+      data/processed/bereket/preds/valid/long.parquet:${members.long.weight}
+      data/processed/bereket/preds/valid/ets.parquet:${members.ets.weight}
+    deps:
+      - data/processed/bereket/preds/valid/seed42.parquet
+      - data/processed/bereket/preds/valid/seed7.parquet
+      - data/processed/bereket/preds/valid/seed2026.parquet
+      - data/processed/bereket/preds/valid/short.parquet
+      - data/processed/bereket/preds/valid/long.parquet
+      - data/processed/bereket/preds/valid/ets.parquet
+      - src/bereket/blend_preds.py
+    params:
+      - pipelines/bereket/params.yaml:
+          - members.seed42.weight
+          - members.seed7.weight
+          - members.seed2026.weight
+          - members.short.weight
+          - members.long.weight
+          - members.ets.weight
+    metrics:
+      - pipelines/bereket/metrics.json:
+          cache: false
+
+  # the same runs one window later: tuned on 07-31 .. 08-15, refit up to 08-15,
+  # predict the Kaggle test window 08-16 .. 08-31
+  submit:
+    foreach: ${members}
+    do:
+      wdir: ../..
+      cmd: >-
+        python -m src.bereket.train --no-mlflow --submit --model ${item.model}
+        --train-start ${train.train_start} --horizons ${train.horizons}
+        --learning-rate ${train.learning_rate} --num-boost-round ${train.num_boost_round}
+        --lgbm seed=${item.seed} --drop-features '${item.drop}'
+        --save-preds data/processed/bereket/preds/submit/${key}.parquet
+        --submission data/processed/bereket/preds/submit/${key}.csv
+      deps:
+        - data/raw/test.csv
+        - data/processed/bereket/train.parquet
+        - data/processed/bereket/test.parquet
+        - src/bereket/features.py
+        - src/bereket/train.py
+        - src/common/evaluate.py
+      params:
+        - pipelines/bereket/params.yaml:
+            - train
+            - members.${key}.model
+            - members.${key}.seed
+            - members.${key}.drop
+      outs:
+        - data/processed/bereket/preds/submit/${key}.parquet
+        - data/processed/bereket/preds/submit/${key}.csv
+
+  blend_submit:
+    wdir: ../..
+    cmd: >-
+      python -m src.bereket.blend_preds --out reports/bereket/submission.csv
+      data/processed/bereket/preds/submit/seed42.parquet:${members.seed42.weight}
+      data/processed/bereket/preds/submit/seed7.parquet:${members.seed7.weight}
+      data/processed/bereket/preds/submit/seed2026.parquet:${members.seed2026.weight}
+      data/processed/bereket/preds/submit/short.parquet:${members.short.weight}
+      data/processed/bereket/preds/submit/long.parquet:${members.long.weight}
+      data/processed/bereket/preds/submit/ets.parquet:${members.ets.weight}
+    deps:
+      - data/raw/test.csv
+      - data/processed/bereket/preds/submit/seed42.parquet
+      - data/processed/bereket/preds/submit/seed7.parquet
+      - data/processed/bereket/preds/submit/seed2026.parquet
+      - data/processed/bereket/preds/submit/short.parquet
+      - data/processed/bereket/preds/submit/long.parquet
+      - data/processed/bereket/preds/submit/ets.parquet
+      - src/bereket/blend_preds.py
+    params:
+      - pipelines/bereket/params.yaml:
+          - members.seed42.weight
+          - members.seed7.weight
+          - members.seed2026.weight
+          - members.short.weight
+          - members.long.weight
+          - members.ets.weight
+    outs:
+      - reports/bereket/submission.csv
