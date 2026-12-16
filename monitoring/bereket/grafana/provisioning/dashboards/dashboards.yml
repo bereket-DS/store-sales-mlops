@@ -1,0 +1,9 @@
+# Grafana loads every dashboard JSON in /etc/grafana/dashboards at startup.
+apiVersion: 1
+providers:
+  - name: bereket
+    folder: Store Sales
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards
