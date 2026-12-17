@@ -26,7 +26,7 @@ from src.fanuel.data_loader import (_REPO_ROOT, OUTPUT_DIR, MLFLOW_EXPERIMENT, A
                                     TARGET, rmsle, split_train_valid, TRAIN_END, VALID_START, VALID_END)
 from src.fanuel.feature_engineering import add_safe_rolling_features, build_features
 
-# 🔥 UPDATED: Matched to the Kaggle winning notebook
+# LGBM parameters
 LGB_PARAMS = dict(
     n_estimators=1500,
     learning_rate=0.1,

@@ -128,8 +128,6 @@ The frozen contract makes the three members’ validation scores comparable.
 | Tehreem | Weekday baseline and LightGBM experiment | Baseline `0.52063` | Separate weekday baseline and pipeline |
 | Fanuel | Safe-lag LightGBM with advanced external features | **0.40860** local / **0.40571** Kaggle notebook | Kaggle Public LB best `0.46520` |
 
-The comparison shows that Fanuel’s pure LightGBM approach is competitive with the team’s stronger ensemble approach, while remaining simpler, faster to train, and fully reproducible.
-
 ---
 
 ## 6. Reproducibility: DVC Pipeline
