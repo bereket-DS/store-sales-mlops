@@ -76,3 +76,10 @@ While this notebook is great for visualization and testing, **it is not the prim
 * `src/fanuel/pipeline.py` (The modularized Python script)
 * `pipelines/fanuel/dvc.yaml` (The DVC orchestration)
 * `docker/fanuel/` (The containerized deployment)
+## Tests screen shots from kaggle account
+![Screen shots](Screen shots/img.png)
+![Screen shots](Screen shots/img_1.png)
+![Screen shots](Screen shots/img_2.png)
+![Screen shots](Screen shots/img_3.png)
+![Screen shots](Screen shots/img_5.png)
+![Screen shots](Screen shots/img_4.png)
