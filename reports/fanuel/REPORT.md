@@ -3,7 +3,7 @@
 **Member:** Fanuel Michael  
 **Project:** Store Sales - Time Series Forecasting (MLOps Practical)  
 **Repository:** `bereket-DS/store-sales-mlops`  
-**Report location:** `reports/fanuel/final_report.md`
+**Report location:** `reports/fanuel/REPORT.md`
 
 ---
 
