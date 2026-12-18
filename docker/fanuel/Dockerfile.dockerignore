@@ -1,0 +1,16 @@
+# Docker builds from the repository root, so exclude everything by default
+# and allow only the files needed by Fanuel's Dockerfile.
+# This avoids uploading datasets, virtualenvs, Git history, and model binaries.
+*
+!docker/fanuel/requirements.txt
+!docker/fanuel/requirements-api.txt
+!src/__init__.py
+!src/common/__init__.py
+!src/common/evaluate.py
+!src/fanuel/__init__.py
+!src/fanuel/data_loader.py
+!src/fanuel/feature_engineering.py
+!src/fanuel/pipeline.py
+!monitoring/fanuel/__init__.py
+!monitoring/fanuel/api.py
+!monitoring/fanuel/MCP_Server/mcp_server.py

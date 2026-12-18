@@ -1,0 +1,20 @@
+# Container packages for Fanuel's training pipeline, API, monitoring, and MCP server
+# Verified against Python 3.11-slim with lightgbm 4.x, mlflow 2.x/3.x, and dvc 3.x
+pandas>=2.1,<4
+numpy>=1.26,<3
+pyarrow>=14
+pyyaml>=6
+python-dotenv>=1
+lightgbm>=4.6,<5        # gradient boosted trees for sales forecasting
+scikit-learn>=1.4,<2    # utilities and model serialization support
+joblib>=1.3,<2          # model persistence (.pkl) and loading
+matplotlib>=3.8,<4      # EDA and monitoring plots
+seaborn>=0.13,<1        # statistical chart styling
+mlflow>=2.14,<4         # DagsHub experiment tracking and model registry
+dvc>=3.50,<4            # data/model versioning and pipeline reproduction
+fastapi>=0.110,<1       # inference REST API
+uvicorn>=0.29,<1        # ASGI server for FastAPI
+prometheus-fastapi-instrumentator>=7.0,<9  # request/latency metrics
+python-logging-loki>=0.3.1                 # log shipping to Loki
+requests>=2.31,<3       # HTTP calls from MCP server to /predict
+mcp>=1.0                # Model Context Protocol tool server for Claude
