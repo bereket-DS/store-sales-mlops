@@ -64,7 +64,7 @@ def add_safe_rolling_features(data, oil, transactions):
     g_zero = df.groupby(["store_nbr", "family"])["is_zero"]
     df["zero_frac_56"] = g_zero.transform(lambda s: s.shift(HORIZON_DAYS).rolling(56, min_periods=1).mean())
 
-    # 🔥 NEW: Transactions Lag
+    # Transactions Lag
     g_trans = df.groupby(["store_nbr", "family"])
     df["transactions_lag_16"] = g_trans["transactions"].shift(HORIZON_DAYS)
 

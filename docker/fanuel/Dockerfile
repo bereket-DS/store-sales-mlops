@@ -1,3 +1,4 @@
+# Base runtime for Fanuel's forecasting service and pipeline
 FROM python:3.11-slim
 
 WORKDIR /app
@@ -6,7 +7,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y libgomp1 && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements and install
-COPY requirements.txt .
+COPY docker/fanuel/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy the entire project into the container
