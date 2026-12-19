@@ -3,8 +3,8 @@
     python -m src.common.promote            # show every version and who WOULD be champion
     python -m src.common.promote --apply    # move the champion mark on DagsHub
 
-Run it after anyone saves a new best model (src/common/registry.py). The app
-loads the champion when it starts, so restart the app afterwards.
+Run it after anyone saves a new best model (src/common/registry.py). Then
+POST /reload on the team app (src/common/api.py), or restart it, to serve the new champion.
 
 The mark is the registry alias @champion. If the DagsHub server does not
 accept aliases, the script says so and uses a version tag champion=true
@@ -18,7 +18,7 @@ import logging
 
 from src.common.registry import CHAMPION, REGISTERED_MODEL, connect, pick_champion
 
-log = logging.getLogger("common.promote")
+log = logging.getLogger("store_sales.promote")
 
 
 def main() -> None:

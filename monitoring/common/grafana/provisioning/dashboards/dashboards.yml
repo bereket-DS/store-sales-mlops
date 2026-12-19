@@ -1,0 +1,10 @@
+# Grafana loads the dashboard JSON files at startup from monitoring/common/grafana/dashboards/
+# (data source uids "prometheus" and "loki").
+apiVersion: 1
+providers:
+  - name: store-sales
+    folder: Store Sales
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /etc/monitoring/common/grafana/dashboards

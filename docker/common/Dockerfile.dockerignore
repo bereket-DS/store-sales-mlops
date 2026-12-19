@@ -1,0 +1,7 @@
+# Build context is the repo root - send Docker only what the Dockerfile copies
+# (otherwise it would upload data/, models/, .venv/, .git/ ... on every build).
+*
+!docker/common/requirements-app.txt
+!src/__init__.py
+!src/common/
+**/__pycache__

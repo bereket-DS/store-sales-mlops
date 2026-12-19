@@ -1,0 +1,26 @@
+# The team app image (src/common/api.py + src/common/jobs.py) - and what the champion
+# model needs to run inside it. The model is downloaded at startup; its own code comes
+# with it, but its LIBRARIES must be here. Today's champion (bereket's blend) was saved
+# with the versions pinned below (see the model's requirements.txt on DagsHub).
+# A member whose model needs another library (statsmodels, xgboost ...) adds it here
+# in the same PR that registers that model.
+
+# the app
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+pydantic>=2.7,<3
+prometheus-fastapi-instrumentator>=7,<9
+prometheus-client>=0.20
+rq>=2,<4               # Redis job queue (POST /jobs/export) and its worker
+redis>=5
+
+# the champion model at run time (mlflow-skinny: loading models, no tracking server UI)
+mlflow-skinny==3.17.2
+lightgbm==4.7.0
+pandas==3.1.0
+numpy==2.5.4
+pyarrow==25.0.1
+
+# only for the tests (fastapi.testclient, in-memory Redis)
+httpx>=0.27
+fakeredis>=2.20

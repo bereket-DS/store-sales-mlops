@@ -2,39 +2,8 @@
 
 | File | What |
 |---|---|
-| `Dockerfile` | image of the forecast API (`src/bereket/api.py`): python:3.12-slim, non-root user, health check |
-| `Dockerfile.dockerignore` | sends only the API code to the build (the context is the repo root) |
-| `docker-compose.yml` | API + Redis + RQ worker + Prometheus + Grafana + Loki + Alloy (see `monitoring/bereket/README.md`) |
-| `requirements-api.txt` | libraries of the API image only (FastAPI, pandas, Prometheus client) |
-| `requirements.txt` | everything `src/bereket` needs to train (LightGBM, statsmodels, MLflow, DVC ...) |
-| `.env.example` | copy to `.env` (git-ignored) and set the Grafana admin password |
+| `requirements.txt` | everything `src/bereket` needs to run my experiments and package my model (LightGBM, statsmodels, MLflow, DVC ...) |
 
-```bash
-# the forecast must exist first: dvc repro pipelines/bereket/dvc.yaml
-cp docker/bereket/.env.example docker/bereket/.env                # then edit the password
-docker compose -f docker/bereket/docker-compose.yml up -d --build
-curl -s -X POST 127.0.0.1:8010/predict -H 'Content-Type: application/json' \
-     -d '{"store_nbr": 44, "family": "GROCERY I", "date": "2017-08-20"}'
-docker compose -f docker/bereket/docker-compose.yml logs -f api   # JSON logs
-docker compose -f docker/bereket/docker-compose.yml down          # stop
-```
-
-**Long jobs (Redis + worker):** `POST /jobs/export` answers at once with a job id; the
-`worker` container (same image, command `rq worker`) takes the job from Redis and writes
-the CSV to the shared `jobs-data` volume; `GET /jobs/{id}` shows queued / started /
-finished / failed, then `GET /jobs/{id}/download` returns the file. Queued jobs survive an
-API restart (Redis saves to disk). More workers: `docker compose -f docker/bereket/docker-compose.yml up -d --scale worker=3`.
-
-```bash
-curl -s -X POST 127.0.0.1:8010/jobs/export -H 'Content-Type: application/json' -d '{"stores": [44, 45]}'
-curl -s 127.0.0.1:8010/jobs/<job_id>                 # status + summary
-curl -s -O -J 127.0.0.1:8010/jobs/<job_id>/download  # the CSV
-```
-
-Two Docker networks: `bereket-app-net` (api, redis, worker, prometheus) and `bereket-monitoring-net`
-(prometheus, grafana, loki, alloy) - the api is isolated from the monitoring tools.
-Containers find each other by service name (`http://api:8010`, `http://loki:3100`).
-
-The image holds only code and libraries. The forecast (`reports/bereket/`), `test.csv`
-and the drift reference (`data/processed/bereket/train.parquet`) are mounted
-read-only, so a new forecast needs only `docker compose restart api`, not a new image.
+Serving is not here: the team's one app (`src/common/api.py`) serves whichever model is the
+champion in the DagsHub registry. Its image, compose file and monitoring are shared:
+see [`docker/common/README.md`](../common/README.md).

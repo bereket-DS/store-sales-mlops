@@ -1,4 +1,4 @@
-# What src/bereket needs to run (prepare, train, blend) - also the base for my Docker image.
+# What src/bereket needs to run (prepare, train, blend, package my model).
 # Lower bounds = tested here (Python 3.12, 2026-12): pandas 3.1, numpy 2.5,
 # lightgbm 4.7, scikit-learn 1.9, statsmodels 0.15, mlflow 3.17, dvc 3.67.
 pandas>=2.1,<4

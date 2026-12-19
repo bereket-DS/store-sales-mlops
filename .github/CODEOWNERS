@@ -1,5 +1,6 @@
 # Each member owns their own folders - nobody reviews anyone else's work.
-# src/common/ is the shared evaluation contract, so it needs all three.
+# src/common/ (evaluation contract, observability) and the shared monitoring
+# stack (docker/common/, monitoring/common/) need all three.
 
 /src/bereket/          @bereket-DS
 /pipelines/bereket/    @bereket-DS
@@ -14,3 +15,5 @@
 /docker/tehreem/       @tehreemkamal111
 
 /src/common/           @bereket-DS @FanuelMichael @tehreemkamal111
+/docker/common/        @bereket-DS @FanuelMichael @tehreemkamal111
+/monitoring/common/    @bereket-DS @FanuelMichael @tehreemkamal111
