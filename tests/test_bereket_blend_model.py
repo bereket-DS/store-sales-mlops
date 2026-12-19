@@ -52,3 +52,18 @@ def test_blend_is_a_weighted_mean_in_log_space():
     a, b = np.array([0.0, 9.0]), np.array([0.0, 99.0])
     assert np.allclose(blend_log([a, b], [1, 1]), [0.0, np.expm1((np.log(10) + np.log(100)) / 2)])
     assert np.allclose(blend_log([a, b], [3, 0]), a)       # weights are relative
+
+
+def test_booster_loads_packed_or_already_unpacked(tmp_path):
+    import gzip
+
+    import lightgbm as lgb
+
+    from src.bereket.blend_model import load_booster
+
+    X = np.arange(40, dtype=float).reshape(20, 2)
+    booster = lgb.train({"verbose": -1, "min_data_in_leaf": 2}, lgb.Dataset(X, X[:, 0]), num_boost_round=3)
+    text = booster.model_to_string()
+    for name, data in (("packed", gzip.compress(text.encode())), ("unpacked", text.encode())):
+        (tmp_path / f"{name}.txt.gz").write_bytes(data)
+        assert np.allclose(load_booster(tmp_path / name).predict(X), booster.predict(X))

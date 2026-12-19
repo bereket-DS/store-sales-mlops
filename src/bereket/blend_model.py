@@ -104,8 +104,11 @@ def load_booster(folder: Path):
 
     gz = folder.with_suffix(".txt.gz")
     if gz.exists():
-        with gzip.open(gz, "rt") as f:
-            return lgb.Booster(model_str=f.read())
+        data = gz.read_bytes()
+        # A download from DagsHub may arrive already unpacked under the same name:
+        # the server sends .gz files as Content-Encoding: gzip and the client decodes them.
+        text = gzip.decompress(data).decode() if data[:2] == b"\x1f\x8b" else data.decode()
+        return lgb.Booster(model_str=text)
     return lgb.Booster(model_file=str(folder.with_suffix(".txt")))
 
 
