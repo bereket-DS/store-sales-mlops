@@ -1,33 +1,10 @@
-# Grafana loads the dashboard JSON files at startup, one folder per member.
-# A member adds dashboards by putting JSON files in their OWN folder:
-#     monitoring/<member>/grafana/dashboards/*.json
-# (data source uids "prometheus" and "loki"). A missing folder is skipped.
+# Grafana loads the dashboard JSON files at startup from monitoring/common/grafana/dashboards/
+# (data source uids "prometheus" and "loki").
 apiVersion: 1
 providers:
-  - name: common
-    folder: Store Sales (common)
+  - name: store-sales
+    folder: Store Sales
     type: file
     allowUiUpdates: false
     options:
       path: /etc/monitoring/common/grafana/dashboards
-
-  - name: bereket
-    folder: bereket
-    type: file
-    allowUiUpdates: false
-    options:
-      path: /etc/monitoring/bereket/grafana/dashboards
-
-  - name: fanuel
-    folder: fanuel
-    type: file
-    allowUiUpdates: false
-    options:
-      path: /etc/monitoring/fanuel/grafana/dashboards
-
-  - name: tehreem
-    folder: tehreem
-    type: file
-    allowUiUpdates: false
-    options:
-      path: /etc/monitoring/tehreem/grafana/dashboards

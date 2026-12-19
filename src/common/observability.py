@@ -1,4 +1,4 @@
-"""Shared logging and metrics for every member's FastAPI service.
+"""Shared logging and metrics for the team app (and any other FastAPI service).
 
 Two calls give any API the logs and metrics the shared monitoring stack
 (docker/common/, monitoring/common/) expects:
@@ -7,17 +7,17 @@ Two calls give any API the logs and metrics the shared monitoring stack
     from fastapi import FastAPI
     from src.common.observability import instrument, setup_logging
 
-    log = logging.getLogger("fanuel.api")
+    log = logging.getLogger("store_sales.api")
     app = FastAPI(title="...")
     instrument(app, log)                      # GET /metrics + one JSON log line per request
 
     # at startup (module level, or in the lifespan):
-    setup_logging(service="fanuel-api", logger="fanuel")
+    setup_logging(service="store-sales-api", logger="store_sales")
 
 What you get
     /metrics     http_requests_total{handler, method, status} and
                  http_request_duration_seconds - the names the shared alerts and the
-                 "API overview" dashboard use. Add your own metrics with prometheus_client.
+                 "Store Sales API" dashboard use. Add your own metrics with prometheus_client.
     logs         one JSON object per line on stdout:
                  {"time", "level", "logger", "service", "message", + request fields}
                  Alloy ships them to Loki; Grafana filters by level and request id.
@@ -70,7 +70,7 @@ class JsonFormatter(logging.Formatter):
 
 
 def setup_logging(service: str, logger: str, level: int = logging.INFO) -> logging.Logger:
-    """Send `logger` and its children (e.g. "bereket" -> "bereket.api") to stdout as JSON.
+    """Send `logger` and its children (e.g. "store_sales" -> "store_sales.api") to stdout as JSON.
 
     Safe to call more than once: the handler is replaced, not added again.
     """

@@ -71,3 +71,27 @@ def test_save_best_refuses_bad_input(tmp_path):
         save_best(tmp_path, author="bereket", rmsle_val=0, experiment="x")
     with pytest.raises(ValueError, match="not a saved MLflow model"):
         save_best(tmp_path, author="bereket", rmsle_val=0.4, experiment="x")
+
+
+def test_member_code_packed_in_a_model_is_found_next_to_the_app(tmp_path, monkeypatch):
+    """The app's image has only src/common; a model brings its owner's code in code/src/<member>/."""
+    import importlib
+    import sys
+
+    import src
+    from src.common.registry import use_packed_code
+
+    member = tmp_path / "code" / "src" / "zz_member"
+    member.mkdir(parents=True)
+    (member / "__init__.py").write_text("")
+    (member / "model.py").write_text("WHO = 'packed in the model'\n")
+    monkeypatch.setattr(src, "__path__", list(src.__path__))      # put the real path back afterwards
+    try:
+        use_packed_code(tmp_path)
+        use_packed_code(tmp_path)                                    # a second load adds nothing
+        assert importlib.import_module("src.zz_member.model").WHO == "packed in the model"
+        assert src.__path__.count(str(tmp_path / "code" / "src")) == 1
+        assert importlib.import_module("src.common.contract").__file__.startswith(src.__path__[0])
+    finally:
+        sys.modules.pop("src.zz_member.model", None)
+        sys.modules.pop("src.zz_member", None)

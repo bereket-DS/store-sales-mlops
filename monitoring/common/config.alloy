@@ -1,15 +1,15 @@
-// Grafana Alloy (the successor of Promtail): ship the logs of every member's
+// Grafana Alloy (the successor of Promtail): ship the logs of the team app's
 // containers to Loki. A container is collected when it has the Docker label
-//     store-sales.member: <member>
-// (set it in your own compose file). Loki labels: member, service (the compose
-// service name), container, and level for JSON lines - so Grafana can filter
-// {member="bereket", service="api", level="ERROR"}.
+//     store-sales.logs: "true"
+// (docker/common/docker-compose.yml sets it on api, worker and redis). Loki labels:
+// service (the compose service name), project, container, and level for JSON
+// lines - so Grafana can filter {service="api", level="ERROR"}.
 
 discovery.docker "containers" {
   host = "unix:///var/run/docker.sock"
   filter {
     name   = "label"
-    values = ["store-sales.member"]
+    values = ["store-sales.logs=true"]
   }
 }
 
@@ -17,8 +17,8 @@ discovery.relabel "containers" {
   targets = []
 
   rule {
-    source_labels = ["__meta_docker_container_label_store_sales_member"]
-    target_label  = "member"
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "project"
   }
   rule {
     source_labels = ["__meta_docker_container_label_com_docker_compose_service"]

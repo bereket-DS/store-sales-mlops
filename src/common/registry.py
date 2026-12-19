@@ -17,7 +17,8 @@ Save (each member, after their own experiments):
   Without upload=True it only checks and prints (dry run).
 
 Champion: python -m src.common.promote (marks the lowest rmsle_val).
-App:      load_champion() downloads the champion and returns it, ready for predict().
+App:      load_champion() downloads the champion and returns it, ready for predict()
+          (src/common/api.py does this at startup and on POST /reload).
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ CHAMPION = "champion"                           # alias (or version tag, see pro
 MEMBERS = ("bereket", "fanuel", "tehreem")
 TEST_CSV = REPO_ROOT / "data" / "raw" / "test.csv"
 
-log = logging.getLogger("common.registry")
+log = logging.getLogger("store_sales.registry")
 
 
 def _git(*args: str) -> str:
@@ -123,6 +124,32 @@ def pick_champion(versions) -> object | None:
     return min(scored, key=lambda s: s[:2])[2] if scored else None
 
 
+def use_packed_code(model_dir: str | Path) -> None:
+    """Let Python find the member code packed inside a model, next to the app's own `src`.
+
+    A member's pyfunc model carries its code in <model>/code/src/<member>/... MLflow puts
+    <model>/code on sys.path, but the app's own `src` package (src/common) is already
+    imported, and Python then looks for src.<member> only in the app's src folder. Adding
+    the model's code/src to the package path fixes that. The app's own files win where
+    both have one (src/common/evaluate.py), so shared code always comes from the app.
+    """
+    import src
+
+    packed = Path(model_dir) / "code" / "src"
+    if packed.is_dir() and str(packed) not in src.__path__:
+        src.__path__.append(str(packed))
+
+
+def load_model(uri: str):
+    """Load a pyfunc model from a local folder or an MLflow URI (models:/..., runs:/...)."""
+    import mlflow
+
+    remote = uri.startswith(("models:/", "runs:/")) or "://" in uri
+    local = Path(mlflow.artifacts.download_artifacts(artifact_uri=uri)) if remote else Path(uri)
+    use_packed_code(local)
+    return mlflow.pyfunc.load_model(str(local))
+
+
 def champion_uri(name: str = REGISTERED_MODEL) -> tuple[str, object]:
     """(model URI, ModelVersion) of the current champion: the alias, else the version tag."""
     from mlflow import MlflowClient
@@ -142,15 +169,13 @@ def champion_uri(name: str = REGISTERED_MODEL) -> tuple[str, object]:
 
 def load_champion(name: str = REGISTERED_MODEL):
     """Download the champion; returns (pyfunc model, info dict for /health)."""
-    import mlflow
-
     connect()
     uri, v = champion_uri(name)
     log.info("loading champion %s (version %s, author %s, rmsle_val %s)", uri, v.version,
              v.tags.get("author"), v.tags.get("rmsle_val"))
     info = {"name": name, "version": v.version, "author": v.tags.get("author"),
             "rmsle_val": v.tags.get("rmsle_val"), "uri": uri}
-    return mlflow.pyfunc.load_model(uri), info
+    return load_model(uri), info
 
 
 def main() -> None:

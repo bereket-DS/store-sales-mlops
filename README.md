@@ -11,32 +11,39 @@ Members: **Bereket**, **Fanuel**, **Tehreem**.
 
 ## What is shared, and what is not
 
-**Shared - three things:**
+**Shared - one solution, built from everyone's experiments:**
 
 1. `data/raw/` - the competition data, tracked once with DVC. Everyone pulls
    identical bytes; nobody re-downloads from Kaggle.
-2. `src/common/evaluate.py` - the frozen evaluation contract.
-3. **Logging and monitoring** - one stack for everyone (Prometheus, Grafana, Loki,
-   Alloy in `docker/common/`, config in `monitoring/common/`) and one Python module
-   for JSON logs + `/metrics` (`src/common/observability.py`). Each member plugs
-   their service in from their own folders; see
-   [monitoring/common/README.md](monitoring/common/README.md).
+2. `src/common/evaluate.py` - the frozen evaluation contract (split + RMSLE).
+3. **The model contract and registry** - every member's best model takes test rows and
+   returns `id, sales` (`src/common/contract.py`), and is saved the same way to ONE
+   DagsHub model, `store-sales-forecaster` (`src/common/registry.py`). The version with
+   the lowest validation RMSLE is the champion (`src/common/promote.py`).
+4. **One app** - `src/common/api.py` serves the champion (plus a Redis job queue,
+   `src/common/jobs.py`), with one monitoring stack: `docker/common/`, `monitoring/common/`,
+   `src/common/observability.py`. See [docker/common/README.md](docker/common/README.md).
 
-**Not shared - everything else.** Each member writes their own data
-preparation, features, model, DVC pipeline, Dockerfile, compose file, alerts
-and dashboards, in their own folders, however they like.
+**Not shared - each member's experiments.** Each member writes their own data
+preparation, features, model and DVC pipeline in their own folders, however they like,
+and wraps their best model so it keeps the contract (example: `src/bereket/blend_model.py`).
 
 ```
-src/common/evaluate.py      <- shared. RMSLE + the train/valid split.
-data/raw/                   <- shared. DVC-tracked once.
-src/common/observability.py <- shared. JSON logs + /metrics for any FastAPI service.
-docker/common/              <- shared. the monitoring stack (Prometheus, Grafana, Loki, Alloy).
-monitoring/common/          <- shared. its config, the shared alerts and dashboard.
+each member: own experiments -> best model -> python -m src.common.registry ... --upload
+anyone:      python -m src.common.promote --apply      (lowest rmsle_val = champion)
+the app:     POST /reload                              (serves the new champion)
+```
 
-src/<member>/               <- your code
+```
+data/raw/                   <- shared. DVC-tracked once.
+src/common/                 <- shared. evaluate, contract, registry, promote, the app, observability.
+docker/common/              <- shared. the app image + one compose file (app, queue, monitoring).
+monitoring/common/          <- shared. Prometheus, alerts, Grafana dashboard, Alloy.
+
+src/<member>/               <- your experiments + your model wrapper
 pipelines/<member>/         <- your dvc.yaml + params.yaml
-docker/<member>/            <- your Dockerfile + compose
-monitoring/<member>/        <- your targets.yml, alerts, dashboards, drift reports
+docker/<member>/            <- your training environment (requirements.txt, an optional Dockerfile)
+monitoring/<member>/        <- your drift reports or other analysis
 data/processed/<member>/     models/<member>/     reports/<member>/
 notebooks/<member>/
 ```

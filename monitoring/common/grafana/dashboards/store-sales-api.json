@@ -1,9 +1,8 @@
 {
-  "uid": "bereket-api",
-  "title": "Store Sales forecast API (bereket)",
+  "uid": "store-sales-api",
+  "title": "Store Sales API",
   "tags": [
-    "store-sales",
-    "bereket"
+    "store-sales"
   ],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -27,7 +26,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "targets": [
@@ -37,7 +36,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "up{job=\"bereket-api\"}",
+          "expr": "up{job=\"store-sales-api\"}",
           "instant": true
         }
       ],
@@ -86,16 +85,16 @@
       }
     },
     {
-      "id": 2,
+      "id": 16,
       "type": "stat",
-      "title": "Requests / s",
-      "description": "Load on the service.",
+      "title": "Champion version",
+      "description": "Version of store-sales-forecaster that the app serves (GET /health shows its author). 0 = not from the registry.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 4,
+        "x": 3,
         "y": 0,
         "w": 4,
         "h": 4
@@ -107,7 +106,63 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(http_requests_total{job=\"bereket-api\"}[1m]))",
+          "expr": "store_sales_model_version",
+          "instant": true,
+          "legendFormat": "version"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "background",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Requests / s",
+      "description": "Load on the service.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 7,
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(http_requests_total{job=\"store-sales-api\"}[1m]))",
           "instant": true
         }
       ],
@@ -150,7 +205,7 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 8,
+        "x": 10,
         "y": 0,
         "w": 4,
         "h": 4
@@ -162,7 +217,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"bereket-api\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"store-sales-api\"}[5m])))",
           "instant": true
         }
       ],
@@ -212,9 +267,9 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 12,
+        "x": 14,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "targets": [
@@ -224,7 +279,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(http_requests_total{job=\"bereket-api\", status=\"5xx\"}[5m])) / sum(rate(http_requests_total{job=\"bereket-api\"}[5m])) or vector(0)",
+          "expr": "sum(rate(http_requests_total{job=\"store-sales-api\", status=\"5xx\"}[5m])) / sum(rate(http_requests_total{job=\"store-sales-api\"}[5m])) or vector(0)",
           "instant": true
         }
       ],
@@ -274,7 +329,7 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 16,
+        "x": 17,
         "y": 0,
         "w": 4,
         "h": 4
@@ -286,7 +341,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "time() - bereket_forecast_loaded_timestamp_seconds",
+          "expr": "time() - store_sales_forecast_loaded_timestamp_seconds",
           "instant": true
         }
       ],
@@ -332,9 +387,9 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 20,
+        "x": 21,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "targets": [
@@ -344,7 +399,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(bereket_drift_psi)",
+          "expr": "max(store_sales_drift_psi)",
           "instant": true
         }
       ],
@@ -406,7 +461,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (handler, status) (rate(http_requests_total{job=\"bereket-api\"}[1m]))",
+          "expr": "sum by (handler, status) (rate(http_requests_total{job=\"store-sales-api\"}[1m]))",
           "legendFormat": "{{handler}} {{status}}"
         }
       ],
@@ -440,7 +495,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"bereket-api\"}[5m])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"store-sales-api\"}[5m])))",
           "legendFormat": "p50"
         },
         {
@@ -449,7 +504,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"bereket-api\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"store-sales-api\"}[5m])))",
           "legendFormat": "p95"
         },
         {
@@ -458,7 +513,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"bereket-api\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"store-sales-api\"}[5m])))",
           "legendFormat": "p99"
         }
       ],
@@ -492,7 +547,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (le) (increase(bereket_predicted_sales_bucket[$__range]))",
+          "expr": "sum by (le) (increase(store_sales_predicted_sales_bucket[$__range]))",
           "format": "heatmap",
           "legendFormat": "{{le}}"
         }
@@ -534,7 +589,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "bereket_drift_psi",
+          "expr": "store_sales_drift_psi",
           "legendFormat": "{{feature}}"
         }
       ],
@@ -590,7 +645,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (reason) (rate(bereket_not_found_total[5m]))",
+          "expr": "sum by (reason) (rate(store_sales_not_found_total[5m]))",
           "legendFormat": "{{reason}}"
         }
       ],
@@ -624,7 +679,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (level) (count_over_time({member=\"bereket\", service=\"api\", level=~\".+\"}[1m]))",
+          "expr": "sum by (level) (count_over_time({service=\"api\", level=~\".+\"}[1m]))",
           "legendFormat": "{{level}}"
         }
       ],
@@ -656,7 +711,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{member=\"bereket\", service=\"api\"} | json"
+          "expr": "{service=\"api\"} | json"
         }
       ],
       "fieldConfig": {
@@ -692,7 +747,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "bereket_jobs",
+          "expr": "store_sales_jobs",
           "legendFormat": "{{state}}"
         }
       ],
@@ -724,7 +779,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{member=\"bereket\", service=\"worker\"}"
+          "expr": "{service=\"worker\"}"
         }
       ],
       "fieldConfig": {
@@ -738,5 +793,6 @@
         "enableLogDetails": true
       }
     }
-  ]
+  ],
+  "description": "The team's forecast app (src/common/api.py): which champion is served, requests, latency, drift, jobs and logs."
 }

@@ -1,47 +1,118 @@
-# Shared monitoring for every member: Prometheus, Grafana, Loki, Alloy.
-# Start it once; each member's own compose file then plugs its services in.
+# The team's one solution: the forecast app (serves the champion model from DagsHub),
+# its job queue, and the monitoring - all in one compose project.
 #
-#   cp docker/common/.env.example docker/common/.env        # then set a Grafana password
-#   docker compose -f docker/common/docker-compose.yml up -d
-#   docker compose -f docker/common/docker-compose.yml down  # stop (data volumes are kept)
+#   cp docker/common/.env.example docker/common/.env        # Grafana password + DagsHub MLflow token
+#   docker compose -f docker/common/docker-compose.yml up -d --build
+#   docker compose -f docker/common/docker-compose.yml logs -f api   # JSON logs
+#   docker compose -f docker/common/docker-compose.yml down          # stop (data volumes are kept)
 #
-#   Grafana     http://127.0.0.1:3000   home: "Store Sales - API overview"; viewers need no login
-#   Prometheus  http://127.0.0.1:9090   targets (every member's API), alerts
+#   API         http://127.0.0.1:8010/docs   (GET /health: which champion is served)
+#   Grafana     http://127.0.0.1:3000        home: "Store Sales API"; viewers need no login
+#   Prometheus  http://127.0.0.1:9090        targets, alerts
 #
-# How a member joins (all in their own folders - see monitoring/common/README.md):
-#   1. their API uses src/common/observability.py (JSON logs + /metrics)
-#   2. their compose: API on the external network `store-sales-scrape`,
-#      label `store-sales.member: <member>` on every container whose logs they want
-#   3. monitoring/<member>/targets.yml (+ optional alerts.yml, grafana/dashboards/)
+# At startup the api downloads models:/store-sales-forecaster@champion (~400 MB) and
+# forecasts all of test.csv once - about 2-3 minutes before it answers. A new champion
+# (python -m src.common.promote --apply): curl -X POST 127.0.0.1:8010/reload - no rebuild.
 #
-# Two networks (least privilege):
+# Three networks (least privilege):
 #
-#   ┌──────────── store-sales-scrape ─────────────┐
-#   │  prometheus ──/metrics──► every member's API │
-#   └──────┬───────────────────────────────────────┘
-#   ┌──────┴────────── monitoring (internal) ────────────────────┐
+#   ┌──────────────── app ────────────────┐
+#   │  worker ──► redis ◄── api           │
+#   └─────────────────────────┬───────────┘
+#   ┌────────── metrics ──────┴───────────┐
+#   │  prometheus ──/metrics──► api       │
+#   └──────┬──────────────────────────────┘
+#   ┌──────┴───────── monitoring ──────────────────────────────────┐
 #   │  prometheus ──► grafana ◄── loki ◄── alloy ◄── container logs │
-#   └────────────────────────────────────────────────────────────┘
-#   Member services cannot reach grafana / loki / alloy, and they cannot reach them.
-#   Alloy reads the logs through the Docker socket, not over the network.
+#   └──────────────────────────────────────────────────────────────┘
+#   redis and the worker are on `app` only: Prometheus cannot reach them. The api cannot
+#   reach grafana / loki / alloy. Alloy reads the logs through the Docker socket.
+#   Long jobs: the api puts them in redis and answers at once; the worker runs them.
+#   More workers: docker compose -f docker/common/docker-compose.yml up -d --scale worker=3
 #
 # Every port is bound to 127.0.0.1: reachable from this machine only.
-name: store-sales-monitoring
+name: store-sales
+
+x-logs: &logs        # Alloy ships the logs of containers with this label to Loki
+  store-sales.logs: "true"
+
+x-app-env: &app-env
+  TEST_CSV: data/raw/test.csv
+  FORECAST_DIR: /app/forecast        # the api saves the served forecast here; the worker reads it
+  JOBS_DIR: /app/jobs
 
 services:
+  api:
+    build:
+      context: ../..
+      dockerfile: docker/common/Dockerfile
+    image: store-sales-app:local
+    environment:
+      <<: *app-env
+      MODEL_URI: champion
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:?set MLFLOW_TRACKING_URI in docker/common/.env}
+      MLFLOW_TRACKING_USERNAME: ${MLFLOW_TRACKING_USERNAME:?set MLFLOW_TRACKING_USERNAME in docker/common/.env}
+      MLFLOW_TRACKING_PASSWORD: ${MLFLOW_TRACKING_PASSWORD:?set MLFLOW_TRACKING_PASSWORD in docker/common/.env}
+      REFERENCE_CSV: data/raw/train.csv
+      REDIS_URL: redis://redis:6379/0
+    volumes:                       # the shared raw data, read-only (no model, no member data)
+      - ../../data/raw/test.csv:/app/data/raw/test.csv:ro
+      - ../../data/raw/train.csv:/app/data/raw/train.csv:ro
+      - forecast-data:/app/forecast
+      - jobs-data:/app/jobs:ro     # exports written by the worker (for /jobs/{id}/download)
+    ports:
+      - "127.0.0.1:${API_PORT:-8010}:8010"
+    labels: *logs
+    networks: [app, metrics]
+    depends_on:
+      redis: {condition: service_healthy}
+    restart: unless-stopped
+
+  redis:                           # the job queue; not published - only api and worker reach it
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]   # queued jobs survive a restart
+    volumes:
+      - redis-data:/data
+    labels: *logs
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  worker:                          # runs the queued jobs (src/common/jobs.py); same image as the api
+    image: store-sales-app:local
+    command: ["rq", "worker", "--url", "redis://redis:6379/0", "--path", "/app", "forecast-jobs"]
+    environment: *app-env
+    volumes:
+      - ../../data/raw/test.csv:/app/data/raw/test.csv:ro
+      - forecast-data:/app/forecast:ro
+      - jobs-data:/app/jobs        # the worker writes the exports here
+    labels: *logs
+    networks: [app]
+    healthcheck:                   # the image's check calls the api; for a worker: can it reach its queue?
+      test: ["CMD", "python", "-c", "import redis; redis.Redis.from_url('redis://redis:6379/0').ping()"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      redis: {condition: service_healthy}
+      api: {condition: service_started}   # the api service builds the shared image
+    restart: unless-stopped
+
   prometheus:
     image: prom/prometheus:v3.2.1
     command:
       - --config.file=/etc/monitoring/common/prometheus.yml
       - --storage.tsdb.retention.time=7d
     volumes:
-      # the whole monitoring/ folder, read-only: common config + every member's
-      # targets.yml / alerts.yml, so members join from their own folder
-      - ../../monitoring:/etc/monitoring:ro
+      - ../../monitoring/common:/etc/monitoring/common:ro
       - prometheus-data:/prometheus
     ports:
-      - "127.0.0.1:9090:9090"
-    networks: [scrape, monitoring]
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    networks: [metrics, monitoring]
     restart: unless-stopped
 
   loki:
@@ -74,28 +145,28 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in docker/common/.env}
       GF_AUTH_ANONYMOUS_ENABLED: "true"        # read-only viewers need no login (local demo)
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/monitoring/common/grafana/dashboards/api-overview.json
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/monitoring/common/grafana/dashboards/store-sales-api.json
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
     volumes:
       - ../../monitoring/common/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ../../monitoring:/etc/monitoring:ro
+      - ../../monitoring/common:/etc/monitoring/common:ro
       - grafana-data:/var/lib/grafana
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     networks: [monitoring]
     depends_on: [prometheus, loki]
     restart: unless-stopped
 
 networks:
-  scrape:                      # Prometheus <-> every member's API (members join it as `external`)
-    name: store-sales-scrape
-    driver: bridge
-  monitoring:                  # Prometheus, Grafana, Loki, Alloy only
-    name: store-sales-monitoring-net
-    driver: bridge
+  app:                         # api, redis, worker
+  metrics:                     # prometheus -> api /metrics
+  monitoring:                  # prometheus, grafana, loki, alloy
 
 volumes:
+  forecast-data:
+  jobs-data:
+  redis-data:
   prometheus-data:
   loki-data:
   grafana-data:

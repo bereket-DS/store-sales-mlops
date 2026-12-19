@@ -1,32 +1,76 @@
-# Alerts for EVERY member's API - one alert per service (`job`), no setup needed.
-# They work for any API that uses src/common/observability.py or
-# prometheus-fastapi-instrumentator (same metric names). See them at http://127.0.0.1:9090/alerts
-# Member-specific alerts go in monitoring/<member>/alerts.yml.
+# Alert rules for the team app. See them at http://127.0.0.1:9090/alerts
+# Each alert is "actionable": it says what is wrong and what to look at.
 groups:
-  - name: every-api
+  - name: store-sales-api
     rules:
       - alert: ApiDown
-        expr: up{member!=""} == 0
-        for: 30s
+        # 3 min: at startup the app downloads the champion and forecasts test.csv (~2-3 min)
+        expr: up{job="store-sales-api"} == 0
+        for: 3m
         labels: {severity: critical}
         annotations:
-          summary: "{{ $labels.job }} is down"
-          description: "Prometheus cannot scrape {{ $labels.instance }} for 30 s - check that member's `docker compose ps` and their logs in Grafana."
+          summary: "The forecast app is down"
+          description: "Prometheus cannot scrape {{ $labels.instance }} for 3 min - check `docker compose ps api` and its logs in Grafana (a failed champion download shows there)."
 
       - alert: HighLatency
-        expr: histogram_quantile(0.95, sum by (job, member, le) (rate(http_request_duration_seconds_bucket{member!=""}[5m]))) > 0.25
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="store-sales-api"}[5m]))) > 0.25
         for: 2m
         labels: {severity: warning}
         annotations:
-          summary: "{{ $labels.job }}: p95 latency above 250 ms"
-          description: "p95 is {{ $value | humanizeDuration }} - see the Latency panel of the API overview dashboard."
+          summary: "p95 latency above 250 ms"
+          description: "p95 is {{ $value | humanizeDuration }} - see the Latency panel of the Store Sales API dashboard."
 
       - alert: HighServerErrorRate
         expr: |
-          sum by (job, member) (rate(http_requests_total{member!="", status="5xx"}[5m]))
-            / sum by (job, member) (rate(http_requests_total{member!=""}[5m])) > 0.05
+          sum(rate(http_requests_total{job="store-sales-api", status="5xx"}[5m]))
+            / sum(rate(http_requests_total{job="store-sales-api"}[5m])) > 0.05
         for: 2m
         labels: {severity: critical}
         annotations:
-          summary: "{{ $labels.job }}: more than 5 % of requests fail with 5xx"
-          description: "Look at level=ERROR in that member's logs (Grafana -> API overview -> Logs)."
+          summary: "More than 5 % of requests fail with 5xx"
+          description: "Look at level=ERROR in the app logs (Grafana -> Store Sales API -> Logs)."
+
+      - alert: ForecastStale
+        expr: time() - store_sales_forecast_loaded_timestamp_seconds > 16 * 24 * 3600
+        labels: {severity: warning}
+        annotations:
+          summary: "Forecast older than its 16-day horizon"
+          description: "Save a newer model, run python -m src.common.promote --apply, then POST /reload."
+
+      - alert: DataDrift
+        expr: store_sales_drift_psi > 0.25
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Large drift in {{ $labels.feature }} (PSI {{ $value | printf \"%.2f\" }})"
+          description: "The forecast window differs a lot from the last 16 days - check the data and consider a new model."
+
+      - alert: ReloadFailed
+        expr: increase(store_sales_reload_total{result="failed"}[1h]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Loading a new champion failed"
+          description: "The app keeps serving the old forecast; see GET /reload/status and the logs."
+
+      - alert: RedisUnreachable
+        expr: store_sales_jobs{state="waiting"} == -1
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "The app cannot reach Redis - /jobs is down"
+          description: "Check the redis container: docker compose ps redis."
+
+      - alert: JobBacklog
+        expr: store_sales_jobs{state="waiting"} > 20
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} jobs waiting for more than 5 minutes"
+          description: "Workers can't keep up - add some: docker compose up -d --scale worker=3."
+
+      - alert: JobsFailing
+        expr: store_sales_jobs{state="failed"} > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} background job(s) failed in the last hour"
+          description: "GET /jobs/{id} shows the error; worker logs in Grafana ({service=\"worker\"})."

@@ -1,51 +1,55 @@
-"""Serve my best forecast (the 6-model blend, Kaggle 0.38426) as a REST API.
+"""The team's forecast app: serves the champion model from DagsHub as a REST API.
 
-Batch prediction + online serving: the DVC pipeline (pipelines/bereket/dvc.yaml)
-computes the forecast for the Kaggle test window 2017-08-16 .. 08-31. This app
-loads it once at startup (lifespan) and answers every request from memory, so a
-request takes about a millisecond and never runs a model.
+One app for the whole team. Each member runs their own experiments and saves
+their best model to the DagsHub registry (src/common/registry.py);
+src/common/promote.py marks the best one as the champion. At startup this app
+downloads the champion, runs it once on the Kaggle test window 2017-08-16 .. 08-31
+and answers every request from memory - a request takes about a millisecond
+and never runs a model.
 
-    uvicorn src.bereket.api:app --port 8010 --no-access-log   # docs: http://127.0.0.1:8010/docs
+    uvicorn src.common.api:app --port 8010 --no-access-log     # docs: http://127.0.0.1:8010/docs
+    docker compose -f docker/common/docker-compose.yml up -d    # app + Redis + worker + monitoring
 
 Endpoints
-    GET  /health                          is the service up, which forecast is loaded
+    GET  /health                          is the service up, which model is served
     POST /predict                         forecast for one (store, family, date)
     POST /predict/batch                   forecast for many at once
     GET  /forecast/{store_nbr}/{family}   the 16-day forecast of one series
-    POST /retrain                         rerun the pipeline as a background task (in-process)
-    GET  /retrain/status                  idle / running / done / failed
+    POST /reload                          download the current champion again (background task)
+    GET  /reload/status                   idle / running / done / failed
     POST /jobs/export                     queue a forecast export in Redis; a worker runs it
     GET  /jobs/{job_id}                   queued / started / finished / failed (+ summary)
     GET  /jobs/{job_id}/download          the finished export as CSV
     GET  /metrics                         Prometheus metrics (requests, latency, predictions)
 
+A new champion: someone saves a better model, runs `python -m src.common.promote --apply`,
+then POST /reload (or a restart) serves it. No new image, no code change.
+
 Two ways to run long work without delaying the response:
-    BackgroundTasks (/retrain)   runs inside the API process after the response is sent -
-                                 simple, but lost if the API restarts
+    BackgroundTasks (/reload)    runs inside the API process after the response is sent
     Redis + RQ worker (/jobs)    the job waits in Redis, a separate worker process runs it -
                                  survives API restarts, add workers to go faster
 
-Settings come from environment variables, so Docker / Kubernetes can change them
-without touching the code:
-    FORECAST_CSV    id,sales file from the pipeline   (default reports/bereket/submission.csv)
-    TEST_CSV        Kaggle test.csv: id -> date, store, family   (default data/raw/test.csv)
-    ENABLE_RETRAIN  1 = allow POST /retrain           (default 0: a full rerun takes ~3 h)
-    RETRAIN_CMD     command POST /retrain runs        (default: dvc repro pipelines/bereket/dvc.yaml)
+Settings (environment variables):
+    MODEL_URI       champion (default) = models:/store-sales-forecaster@champion;
+                    any MLflow model URI or local model folder also works (e.g. for a test)
+    MLFLOW_TRACKING_URI, MLFLOW_TRACKING_USERNAME, MLFLOW_TRACKING_PASSWORD   DagsHub (.env)
+    TEST_CSV        the rows to forecast                (default data/raw/test.csv)
+    REFERENCE_CSV   past sales for the drift check      (default data/raw/train.csv;
+                    missing = the app runs without drift metrics)
+    FORECAST_DIR    where the app saves the served forecast for the worker (default reports/common)
     REDIS_URL       e.g. redis://redis:6379/0 - enables /jobs (unset: /jobs answers 503)
-    JOBS_DIR        where the worker writes exports    (default reports/bereket/jobs)
-    REFERENCE_PARQUET  past sales for the drift check (default data/processed/bereket/train.parquet;
-                    if it is missing the API still runs, without drift metrics)
+    JOBS_DIR        where the worker writes exports     (default reports/common/jobs)
 
-Drift check (at startup and after each retrain): Population Stability Index (PSI)
+Drift check (at startup and after each reload): Population Stability Index (PSI)
 of the forecast window against the last 16 days of real sales, on log1p scale -
-    bereket_drift_psi{feature="sales"}        forecast vs recent actual sales (prediction drift)
-    bereket_drift_psi{feature="onpromotion"}  promotions in the forecast window vs recent (data drift)
+    store_sales_drift_psi{feature="sales"}        forecast vs recent actual sales (prediction drift)
+    store_sales_drift_psi{feature="onpromotion"}  promotions in the forecast window vs recent (data drift)
 PSI < 0.1 stable, 0.1 - 0.25 moderate shift, > 0.25 large shift (Prometheus alert).
 
 Logs are one JSON object per line on stdout (request id, path, status, duration),
 ready for Loki; passwords and tokens are never logged. Logging, /metrics and the
-request id come from the shared src/common/observability.py, and the shared stack
-(docker/common/docker-compose.yml) collects them together with the other members' services.
+request id come from src/common/observability.py.
 """
 
 from __future__ import annotations
@@ -56,8 +60,6 @@ import json
 import logging
 import os
 import re
-import shlex
-import subprocess
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -73,30 +75,29 @@ from pydantic import BaseModel, ConfigDict, Field
 from src.common import observability
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-log = logging.getLogger("bereket.api")
+log = logging.getLogger("store_sales.api")
 
-
-# ---------------------------------------------------------------- logging
 
 def setup_logging() -> None:
-    """JSON lines on stdout for every "bereket.*" logger (the API and the worker)."""
-    observability.setup_logging(service="bereket-api", logger="bereket")
+    """JSON lines on stdout for every "store_sales.*" logger (app, worker, registry)."""
+    observability.setup_logging(service="store-sales-api", logger="store_sales")
 
 
 # ---------------------------------------------------------------- metrics
 
 PREDICTED_SALES = Histogram(
-    "bereket_predicted_sales", "Distribution of the served sales forecasts (watch it for drift)",
+    "store_sales_predicted_sales", "Distribution of the served sales forecasts (watch it for drift)",
     buckets=(0, 1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000),
 )
-PREDICTIONS = Counter("bereket_predictions_total", "Forecasts served", ["endpoint"])
-NOT_FOUND = Counter("bereket_not_found_total", "Requests outside the forecast", ["reason"])
-FORECAST_ROWS = Gauge("bereket_forecast_rows", "Rows in the loaded forecast")
-FORECAST_LOADED = Gauge("bereket_forecast_loaded_timestamp_seconds", "When the forecast was loaded")
-RETRAIN_RUNS = Counter("bereket_retrain_total", "Background retraining runs", ["result"])
-DRIFT_PSI = Gauge("bereket_drift_psi", "PSI of the forecast window vs the last 16 days of real data", ["feature"])
-JOBS_ENQUEUED = Counter("bereket_jobs_enqueued_total", "Jobs put in the Redis queue", ["job"])
-JOBS = Gauge("bereket_jobs", "Jobs in Redis by state (-1 = Redis unreachable)", ["state"])
+PREDICTIONS = Counter("store_sales_predictions_total", "Forecasts served", ["endpoint"])
+NOT_FOUND = Counter("store_sales_not_found_total", "Requests outside the forecast", ["reason"])
+FORECAST_ROWS = Gauge("store_sales_forecast_rows", "Rows in the loaded forecast")
+FORECAST_LOADED = Gauge("store_sales_forecast_loaded_timestamp_seconds", "When the forecast was loaded")
+MODEL_VERSION = Gauge("store_sales_model_version", "Registry version of the served model (0 = not from the registry)")
+RELOADS = Counter("store_sales_reload_total", "Background model reloads", ["result"])
+DRIFT_PSI = Gauge("store_sales_drift_psi", "PSI of the forecast window vs the last 16 days of real data", ["feature"])
+JOBS_ENQUEUED = Counter("store_sales_jobs_enqueued_total", "Jobs put in the Redis queue", ["job"])
+JOBS = Gauge("store_sales_jobs", "Jobs in Redis by state (-1 = Redis unreachable)", ["state"])
 
 
 # ---------------------------------------------------------------- settings and data
@@ -108,23 +109,39 @@ def repo_path(value: str) -> Path:
 
 @dataclass
 class Settings:
-    forecast_csv: Path
+    model_uri: str
     test_csv: Path
-    enable_retrain: bool
-    retrain_cmd: str
-    reference_parquet: Path
+    reference_csv: Path
+    forecast_dir: Path
     redis_url: str | None
 
     @classmethod
     def from_env(cls) -> "Settings":
         return cls(
-            forecast_csv=repo_path(os.getenv("FORECAST_CSV", "reports/bereket/submission.csv")),
+            model_uri=os.getenv("MODEL_URI") or "champion",
             test_csv=repo_path(os.getenv("TEST_CSV", "data/raw/test.csv")),
-            enable_retrain=os.getenv("ENABLE_RETRAIN", "0") == "1",
-            retrain_cmd=os.getenv("RETRAIN_CMD", "dvc repro pipelines/bereket/dvc.yaml"),
-            reference_parquet=repo_path(os.getenv("REFERENCE_PARQUET", "data/processed/bereket/train.parquet")),
+            reference_csv=repo_path(os.getenv("REFERENCE_CSV", "data/raw/train.csv")),
+            forecast_dir=repo_path(os.getenv("FORECAST_DIR", "reports/common")),
             redis_url=os.getenv("REDIS_URL") or None,
         )
+
+    @property
+    def forecast_csv(self) -> Path:
+        """The served forecast (id,sales), saved by the app for the worker."""
+        return self.forecast_dir / "forecast.csv"
+
+
+def load_model(uri: str):
+    """(pyfunc model, info dict). "champion" = the team registry's champion; else an MLflow
+    model URI (models:/..., runs:/...) or a local model folder."""
+    from src.common import registry
+
+    if uri == "champion":
+        return registry.load_champion()
+    if uri.startswith(("models:/", "runs:/")):
+        registry.connect()
+        return registry.load_model(uri), {"uri": uri}
+    return registry.load_model(str(repo_path(uri))), {"uri": uri}
 
 
 @dataclass
@@ -139,6 +156,7 @@ class Forecast:
     source: str
     md5: str
     loaded_at: str
+    model: dict | None = None      # registry info when the forecast came from a model
     by_series: dict = field(init=False, repr=False)
     families: frozenset = field(init=False, repr=False)
     dates: list = field(init=False, repr=False)
@@ -149,27 +167,60 @@ class Forecast:
         self.dates = sorted(set(self.table.index.get_level_values("date")))
 
     @classmethod
+    def from_model(cls, model_uri: str, test_csv: Path) -> "Forecast":
+        """Run a model that keeps the team contract (src/common/contract.py) once on all of test.csv."""
+        from src.common.contract import INPUT_COLUMNS, check_output
+
+        model, info = load_model(model_uri)
+        rows = pd.read_csv(test_csv, usecols=INPUT_COLUMNS)
+        start = time.perf_counter()
+        pred = model.predict(rows)
+        check_output(pred, rows["id"].to_numpy(), f"{model_uri} output")
+        log.info("model %s predicted %d rows in %.1f s", info.get("uri"), len(rows),
+                 time.perf_counter() - start, extra={"event": "model_predicted"})
+        forecast = cls.from_predictions(pred, test_csv, info.get("uri", model_uri),
+                                        hashlib.md5(pred.to_csv(index=False).encode()).hexdigest())
+        forecast.model = info
+        return forecast
+
+    @classmethod
     def load(cls, forecast_csv: Path, test_csv: Path) -> "Forecast":
-        pred = pd.read_csv(forecast_csv)
+        """From a saved id,sales file (the worker reads what the app saved)."""
+        forecast = cls.from_predictions(pd.read_csv(forecast_csv), test_csv, str(forecast_csv),
+                                        hashlib.md5(forecast_csv.read_bytes()).hexdigest())
+        info = forecast_csv.with_suffix(".json")
+        if info.exists():
+            forecast.model = json.loads(info.read_text()).get("model")
+        return forecast
+
+    @classmethod
+    def from_predictions(cls, pred: pd.DataFrame, test_csv: Path, source: str, md5: str) -> "Forecast":
         keys = pd.read_csv(test_csv, usecols=["id", "date", "store_nbr", "family", "onpromotion"])
         if set(pred.columns) != {"id", "sales"}:
-            raise ValueError(f"{forecast_csv}: expected columns id,sales, got {list(pred.columns)}")
+            raise ValueError(f"{source}: expected columns id,sales, got {list(pred.columns)}")
         table = keys.merge(pred, on="id", how="left", validate="one_to_one")
         if table["sales"].isna().any() or len(pred) != len(keys):
-            raise ValueError(f"{forecast_csv}: ids do not match {test_csv.name} "
+            raise ValueError(f"{source}: ids do not match {test_csv.name} "
                              f"({len(pred)} forecasts for {len(keys)} test rows)")
         table["date"] = pd.to_datetime(table["date"]).dt.date
         table = table.set_index(["store_nbr", "family", "date"]).sort_index()
-        md5 = hashlib.md5(forecast_csv.read_bytes()).hexdigest()
-        return cls(table, str(forecast_csv.relative_to(REPO_ROOT) if forecast_csv.is_relative_to(REPO_ROOT)
-                              else forecast_csv), md5, dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
+        return cls(table, source, md5, dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
+
+    def save(self, path: Path) -> None:
+        """Save as id,sales (+ the model info next to it) for the worker; never half-written."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        self.table[["id", "sales"]].sort_values("id").to_csv(tmp, index=False)
+        tmp.replace(path)
+        path.with_suffix(".json").write_text(json.dumps(
+            {"source": self.source, "md5": self.md5, "loaded_at": self.loaded_at, "model": self.model}))
 
     def info(self) -> dict:
         dates = self.dates
         return {"source": self.source, "md5": self.md5, "rows": len(self.table),
                 "series": len(self.by_series),
                 "first_date": dates[0].isoformat(), "last_date": dates[-1].isoformat(),
-                "loaded_at": self.loaded_at}
+                "loaded_at": self.loaded_at, "model": self.model}
 
     def series(self, store_nbr: int, family: str) -> pd.DataFrame:
         family = family.upper()
@@ -209,20 +260,20 @@ def psi(reference, current, bins: int = 10) -> float:
     return float(np.sum((c - r) * np.log(c / r)))
 
 
-def compute_drift(forecast: Forecast, reference_parquet: Path) -> dict[str, float] | None:
-    """PSI of the forecast window against the last 16 days of the reference data."""
-    if not reference_parquet.exists():
-        log.warning("no reference data at %s - drift metrics disabled", reference_parquet,
+def compute_drift(forecast: Forecast, reference_csv: Path) -> dict[str, float] | None:
+    """PSI of the forecast window against the last 16 days of the shared raw sales."""
+    if not reference_csv.exists():
+        log.warning("no reference data at %s - drift metrics disabled", reference_csv,
                     extra={"event": "drift_disabled"})
         return None
-    ref = pd.read_parquet(reference_parquet, columns=["date", "sales", "onpromotion"])
+    ref = pd.read_csv(reference_csv, usecols=["date", "sales", "onpromotion"], parse_dates=["date"])
     ref = ref[ref["date"] > ref["date"].max() - pd.Timedelta(days=len(forecast.dates))]
     return {"sales": round(psi(ref["sales"], forecast.table["sales"]), 5),
             "onpromotion": round(psi(ref["onpromotion"], forecast.table["onpromotion"]), 5)}
 
 
 @dataclass
-class RetrainState:
+class ReloadState:
     status: str = "idle"           # idle | running | done | failed
     started_at: str | None = None
     finished_at: str | None = None
@@ -267,15 +318,18 @@ class ExportRequest(BaseModel):
 # ---------------------------------------------------------------- app
 
 def load_forecast(app: FastAPI) -> None:
+    """Download the model, forecast all of test.csv, then switch to it (the old one serves until then)."""
     settings: Settings = app.state.settings
-    forecast = Forecast.load(settings.forecast_csv, settings.test_csv)
-    app.state.forecast = forecast
-    app.state.drift = compute_drift(forecast, settings.reference_parquet)
+    forecast = Forecast.from_model(settings.model_uri, settings.test_csv)
+    forecast.save(settings.forecast_csv)
+    drift = compute_drift(forecast, settings.reference_csv)
+    app.state.forecast, app.state.drift = forecast, drift
     FORECAST_ROWS.set(len(forecast.table))
     FORECAST_LOADED.set(time.time())
-    for feature, value in (app.state.drift or {}).items():
+    MODEL_VERSION.set(float((forecast.model or {}).get("version") or 0))
+    for feature, value in (drift or {}).items():
         DRIFT_PSI.labels(feature).set(value)
-    log.info("forecast loaded: %s, drift PSI: %s", json.dumps(forecast.info()), app.state.drift,
+    log.info("forecast loaded: %s, drift PSI: %s", json.dumps(forecast.info()), drift,
              extra={"event": "forecast_loaded"})
 
 
@@ -286,7 +340,7 @@ def connect_queue(redis_url: str | None):
     from redis import Redis
     from rq import Queue
 
-    from src.bereket.jobs import QUEUE_NAME
+    from src.common.jobs import QUEUE_NAME
     return Queue(QUEUE_NAME, connection=Redis.from_url(redis_url, socket_timeout=2, socket_connect_timeout=2))
 
 
@@ -307,10 +361,10 @@ def queue_length(state: str = "waiting") -> float:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # startup: runs once, before the first request - load the forecast into memory
+    # startup: runs once, before the first request - download the champion, forecast, keep it in memory
     setup_logging()
     app.state.settings = Settings.from_env()
-    app.state.retrain = RetrainState()
+    app.state.reload = ReloadState()
     app.state.queue = connect_queue(app.state.settings.redis_url)
     load_forecast(app)
     yield
@@ -319,10 +373,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Store Sales forecast - bereket",
-    description="Daily unit-sales forecast per store and product family for 2017-08-16 .. 08-31 "
-                "(LightGBM x5 + ETS blend, Kaggle RMSLE 0.38426).",
-    version="1.0.0",
+    title="Store Sales forecast",
+    description="Daily unit-sales forecast per store and product family for 2017-08-16 .. 08-31, "
+                "from the team's champion model in the DagsHub registry (GET /health shows which).",
+    version="2.0.0",
     lifespan=lifespan,
 )
 # Shared: GET /metrics (request count + latency) and a request id + JSON log line per request.
@@ -340,7 +394,7 @@ def health(request: Request) -> dict:
     jobs = ("not configured" if request.app.state.queue is None
             else "redis unreachable" if waiting < 0 else f"{int(waiting)} waiting")
     return {"status": "ok", "forecast": request.app.state.forecast.info(),
-            "drift_psi": request.app.state.drift, "retrain": request.app.state.retrain.status,
+            "drift_psi": request.app.state.drift, "reload": request.app.state.reload.status,
             "jobs": jobs}
 
 
@@ -383,47 +437,45 @@ def forecast_series(store_nbr: int, family: str, request: Request) -> list[Predi
 app.include_router(forecast_router)
 
 
-# ---------------------------------------------------------------- retraining (background task)
+# ---------------------------------------------------------------- reload (background task)
 
-def run_retrain(app: FastAPI) -> None:
+def run_reload(app: FastAPI) -> None:
     """Runs after the response was sent, in a worker thread: the API keeps answering meanwhile."""
-    state: RetrainState = app.state.retrain
-    cmd = app.state.settings.retrain_cmd
-    log.info("retrain started: %s", cmd, extra={"event": "retrain_started"})
+    state: ReloadState = app.state.reload
+    log.info("reload started: %s", app.state.settings.model_uri, extra={"event": "reload_started"})
     try:
-        proc = subprocess.run(shlex.split(cmd), cwd=REPO_ROOT, capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise RuntimeError(f"exit code {proc.returncode}: {proc.stderr.strip()[-500:]}")
-        load_forecast(app)   # serve the new forecast from now on
-        state.status, state.detail = "done", "new forecast loaded"
-        RETRAIN_RUNS.labels("done").inc()
-        log.info("retrain done", extra={"event": "retrain_done"})
+        load_forecast(app)   # serve the new model's forecast from now on
+        model = app.state.forecast.model or {}
+        state.status = "done"
+        state.detail = f"serving {model.get('uri')} (version {model.get('version')}, author {model.get('author')})"
+        RELOADS.labels("done").inc()
+        log.info("reload done: %s", state.detail, extra={"event": "reload_done"})
     except Exception as exc:  # keep serving the old forecast
         state.status, state.detail = "failed", str(exc)
-        RETRAIN_RUNS.labels("failed").inc()
-        log.exception("retrain failed", extra={"event": "retrain_failed"})
+        RELOADS.labels("failed").inc()
+        log.exception("reload failed", extra={"event": "reload_failed"})
     finally:
         state.finished_at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
         state.lock.release()
 
 
-@app.post("/retrain", status_code=202, tags=["service"])
-def retrain(background_tasks: BackgroundTasks, request: Request) -> dict:
-    """Start retraining and answer at once (202 Accepted); poll /retrain/status."""
-    if not request.app.state.settings.enable_retrain:
-        raise HTTPException(403, "retraining is disabled - start the API with ENABLE_RETRAIN=1")
-    state: RetrainState = request.app.state.retrain
+@app.post("/reload", status_code=202, tags=["service"])
+def reload(background_tasks: BackgroundTasks, request: Request) -> dict:
+    """Download the current champion again and serve it (takes a minute or two).
+
+    Use it after `python -m src.common.promote --apply` moved the champion."""
+    state: ReloadState = request.app.state.reload
     if not state.lock.acquire(blocking=False):
-        raise HTTPException(409, "retraining is already running")
+        raise HTTPException(409, "a reload is already running")
     state.status, state.detail = "running", ""
     state.started_at, state.finished_at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), None
-    background_tasks.add_task(run_retrain, request.app)
-    return {"status": "started", "check": "/retrain/status"}
+    background_tasks.add_task(run_reload, request.app)
+    return {"status": "started", "check": "/reload/status"}
 
 
-@app.get("/retrain/status", tags=["service"])
-def retrain_status(request: Request) -> dict:
-    return request.app.state.retrain.public()
+@app.get("/reload/status", tags=["service"])
+def reload_status(request: Request) -> dict:
+    return request.app.state.reload.public()
 
 
 # ---------------------------------------------------------------- jobs (Redis queue + RQ worker)
@@ -460,7 +512,7 @@ def iso(value) -> str | None:
 @app.post("/jobs/export", status_code=202, tags=["jobs"])
 def export_job(body: ExportRequest, request: Request) -> dict:
     """Queue a forecast export and answer at once; a worker builds the CSV."""
-    from src.bereket.jobs import export_forecast
+    from src.common.jobs import export_forecast
 
     forecast = request.app.state.forecast
     unknown = sorted({f.upper() for f in body.families or []} - forecast.families)
@@ -500,7 +552,7 @@ def job_status(job_id: str, request: Request) -> dict:
 def job_download(job_id: str, request: Request):
     from fastapi.responses import FileResponse
 
-    from src.bereket.jobs import jobs_dir
+    from src.common.jobs import jobs_dir
 
     job = get_job(request, job_id)
     if getattr(job.get_status(), "value", job.get_status()) != "finished":
