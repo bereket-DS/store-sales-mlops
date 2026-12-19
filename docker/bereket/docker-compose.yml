@@ -1,28 +1,38 @@
-# Forecast API + job queue (Redis, RQ worker) + monitoring (Prometheus, Grafana, Loki, Alloy).
+# Forecast API + job queue (Redis, RQ worker). Monitoring is the SHARED stack in
+# docker/common/ (Prometheus, Grafana, Loki, Alloy) - start it first, it creates the
+# network this file joins:
 #
-#   cp docker/bereket/.env.example docker/bereket/.env       # then set a Grafana password
+#   docker compose -f docker/common/docker-compose.yml up -d           # once, for every member
 #   docker compose -f docker/bereket/docker-compose.yml up -d --build
-#   docker compose -f docker/bereket/docker-compose.yml down   # stop (data volumes are kept)
+#   docker compose -f docker/bereket/docker-compose.yml down            # stop (data volumes are kept)
 #
 #   API         http://127.0.0.1:8010/docs
-#   Grafana     http://127.0.0.1:3000   (dashboard "Store Sales forecast API"; viewers need no login)
+#   Grafana     http://127.0.0.1:3000   (folder "bereket": my dashboard; home: the shared API overview)
 #   Prometheus  http://127.0.0.1:9090   (targets, alerts)
 #
-# Two networks, so each container reaches only what it needs (least privilege):
+# How it plugs into the shared monitoring:
+#   metrics  the api joins the external network `store-sales-scrape` as `bereket-api`;
+#            monitoring/bereket/targets.yml tells the shared Prometheus to scrape it
+#   logs     every container here has the label `store-sales.member: bereket`; the shared
+#            Alloy ships the logs of labelled containers to Loki ({member="bereket"})
+#   alerts   monitoring/bereket/alerts.yml (+ the shared ones in monitoring/common/alerts.yml)
 #
-#           ┌──────────────────── app ─────────────────────┐
-#           │  worker ──► redis ◄── api ◄── /metrics ── prometheus
-#           └──────────────────────────────────────────────┘     │
-#           ┌──────────── monitoring ───────────┴────────────────┐
-#           │  prometheus ──► grafana ◄── loki ◄── alloy ◄── container logs
-#           └────────────────────────────────────────────────────┘
-#   prometheus is on both (it scrapes the api); the api, redis and the worker
-#   cannot reach grafana / loki / alloy, and they cannot reach them.
+#           ┌──────────────── app ────────────────┐
+#           │  worker ──► redis ◄── api           │
+#           └─────────────────────────┬───────────┘
+#           ┌──── store-sales-scrape ─┴───────────┐
+#           │  api ◄── /metrics ── prometheus     │   (shared stack)
+#           └─────────────────────────────────────┘
+#   redis and the worker are on `app` only: Prometheus and the other members' services
+#   cannot reach them. The api cannot reach grafana / loki / alloy.
 #   Long jobs: the api puts them in redis and answers at once; the worker runs them.
 #   More workers: docker compose -f docker/bereket/docker-compose.yml up -d --scale worker=3
 #
 # Every port is bound to 127.0.0.1: reachable from this machine only.
-name: bereket-monitoring
+name: bereket
+
+x-logs: &logs        # the shared Alloy collects the logs of containers with this label
+  store-sales.member: bereket
 
 services:
   api:
@@ -44,7 +54,11 @@ services:
       - jobs-data:/app/jobs:ro     # exports written by the worker (for /jobs/{id}/download)
     ports:
       - "127.0.0.1:8010:8010"
-    networks: [app]
+    labels: *logs
+    networks:
+      app: {}
+      scrape:
+        aliases: [bereket-api]     # monitoring/bereket/targets.yml scrapes bereket-api:8010
     depends_on:
       redis: {condition: service_healthy}
     restart: unless-stopped
@@ -54,6 +68,7 @@ services:
     command: ["redis-server", "--appendonly", "yes"]   # queued jobs survive a restart
     volumes:
       - redis-data:/data
+    labels: *logs
     networks: [app]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -73,6 +88,7 @@ services:
       - ../../reports/bereket:/app/reports/bereket:ro
       - ../../data/raw/test.csv:/app/data/raw/test.csv:ro
       - jobs-data:/app/jobs        # the worker writes the exports here
+    labels: *logs
     networks: [app]
     healthcheck:                   # the image's check calls the api; for a worker: can it reach its queue?
       test: ["CMD", "python", "-c", "import redis; redis.Redis.from_url('redis://redis:6379/0').ping()"]
@@ -84,75 +100,14 @@ services:
       api: {condition: service_started}   # the api service builds the shared image
     restart: unless-stopped
 
-  prometheus:
-    image: prom/prometheus:v3.2.1
-    command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.retention.time=7d
-    volumes:
-      - ../../monitoring/bereket/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ../../monitoring/bereket/alerts.yml:/etc/prometheus/alerts.yml:ro
-      - prometheus-data:/prometheus
-    ports:
-      - "127.0.0.1:9090:9090"
-    networks: [app, monitoring]
-    depends_on: [api]
-    restart: unless-stopped
-
-  loki:
-    image: grafana/loki:3.4.2
-    command: ["-config.file=/etc/loki/local-config.yaml"]
-    volumes:
-      - loki-data:/loki
-    networks: [monitoring]
-    restart: unless-stopped
-
-  alloy:
-    # Grafana Alloy v1.20.1 (Promtail's successor), pinned by digest
-    image: grafana/alloy@sha256:2aa2099af76c0098d4af7a4d6e48f86cb66dc1a000222ad927a1c67c6542d13f
-    command:
-      - run
-      - --server.http.listen-addr=0.0.0.0:12345
-      - --storage.path=/var/lib/alloy/data
-      - /etc/alloy/config.alloy
-    volumes:
-      - ../../monitoring/bereket/config.alloy:/etc/alloy/config.alloy:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro   # to read the containers' logs
-    networks: [monitoring]
-    depends_on: [loki]
-    restart: unless-stopped
-
-  grafana:
-    image: grafana/grafana:11.5.2
-    environment:
-      GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in docker/bereket/.env}
-      GF_AUTH_ANONYMOUS_ENABLED: "true"        # read-only viewers need no login (local demo)
-      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/bereket-api.json
-      GF_ANALYTICS_REPORTING_ENABLED: "false"
-      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
-    volumes:
-      - ../../monitoring/bereket/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ../../monitoring/bereket/grafana/dashboards:/etc/grafana/dashboards:ro
-      - grafana-data:/var/lib/grafana
-    ports:
-      - "127.0.0.1:3000:3000"
-    networks: [monitoring]
-    depends_on: [prometheus, loki]
-    restart: unless-stopped
-
 networks:
-  app:                         # the service users call
+  app:                         # api, redis, worker
     name: bereket-app-net
     driver: bridge
-  monitoring:                  # metrics and logs
-    name: bereket-monitoring-net
-    driver: bridge
+  scrape:                      # created by docker/common/docker-compose.yml - start that first
+    name: store-sales-scrape
+    external: true
 
 volumes:
   redis-data:
   jobs-data:
-  prometheus-data:
-  loki-data:
-  grafana-data:

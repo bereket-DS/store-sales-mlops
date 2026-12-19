@@ -3,6 +3,8 @@
 *
 !docker/bereket/requirements-api.txt
 !src/__init__.py
+!src/common/__init__.py
+!src/common/observability.py
 !src/bereket/__init__.py
 !src/bereket/api.py
 !src/bereket/jobs.py

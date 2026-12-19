@@ -1,0 +1,101 @@
+# Shared monitoring for every member: Prometheus, Grafana, Loki, Alloy.
+# Start it once; each member's own compose file then plugs its services in.
+#
+#   cp docker/common/.env.example docker/common/.env        # then set a Grafana password
+#   docker compose -f docker/common/docker-compose.yml up -d
+#   docker compose -f docker/common/docker-compose.yml down  # stop (data volumes are kept)
+#
+#   Grafana     http://127.0.0.1:3000   home: "Store Sales - API overview"; viewers need no login
+#   Prometheus  http://127.0.0.1:9090   targets (every member's API), alerts
+#
+# How a member joins (all in their own folders - see monitoring/common/README.md):
+#   1. their API uses src/common/observability.py (JSON logs + /metrics)
+#   2. their compose: API on the external network `store-sales-scrape`,
+#      label `store-sales.member: <member>` on every container whose logs they want
+#   3. monitoring/<member>/targets.yml (+ optional alerts.yml, grafana/dashboards/)
+#
+# Two networks (least privilege):
+#
+#   ┌──────────── store-sales-scrape ─────────────┐
+#   │  prometheus ──/metrics──► every member's API │
+#   └──────┬───────────────────────────────────────┘
+#   ┌──────┴────────── monitoring (internal) ────────────────────┐
+#   │  prometheus ──► grafana ◄── loki ◄── alloy ◄── container logs │
+#   └────────────────────────────────────────────────────────────┘
+#   Member services cannot reach grafana / loki / alloy, and they cannot reach them.
+#   Alloy reads the logs through the Docker socket, not over the network.
+#
+# Every port is bound to 127.0.0.1: reachable from this machine only.
+name: store-sales-monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    command:
+      - --config.file=/etc/monitoring/common/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      # the whole monitoring/ folder, read-only: common config + every member's
+      # targets.yml / alerts.yml, so members join from their own folder
+      - ../../monitoring:/etc/monitoring:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks: [scrape, monitoring]
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:3.4.2
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - loki-data:/loki
+    networks: [monitoring]
+    restart: unless-stopped
+
+  alloy:
+    # Grafana Alloy v1.20.1 (Promtail's successor), pinned by digest
+    image: grafana/alloy@sha256:2aa2099af76c0098d4af7a4d6e48f86cb66dc1a000222ad927a1c67c6542d13f
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/monitoring/common/config.alloy
+    volumes:
+      - ../../monitoring/common/config.alloy:/etc/monitoring/common/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # to read the containers' logs
+    networks: [monitoring]
+    depends_on: [loki]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in docker/common/.env}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"        # read-only viewers need no login (local demo)
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/monitoring/common/grafana/dashboards/api-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ../../monitoring/common/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../../monitoring:/etc/monitoring:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks: [monitoring]
+    depends_on: [prometheus, loki]
+    restart: unless-stopped
+
+networks:
+  scrape:                      # Prometheus <-> every member's API (members join it as `external`)
+    name: store-sales-scrape
+    driver: bridge
+  monitoring:                  # Prometheus, Grafana, Loki, Alloy only
+    name: store-sales-monitoring-net
+    driver: bridge
+
+volumes:
+  prometheus-data:
+  loki-data:
+  grafana-data:

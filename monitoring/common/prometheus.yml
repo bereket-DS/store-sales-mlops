@@ -1,0 +1,30 @@
+# Shared Prometheus: scrapes every member's API and checks every member's alert rules.
+# The whole monitoring/ folder is mounted read-only at /etc/monitoring, so each member
+# plugs in from their OWN folder - nobody edits this file to join:
+#
+#   monitoring/<member>/targets.yml   what to scrape (read again automatically when it changes)
+#   monitoring/<member>/alerts.yml    optional alert rules (alerts-*.yml too; restart prometheus after a change)
+#
+# Check before restarting: docker compose -f docker/common/docker-compose.yml exec prometheus \
+#   promtool check config /etc/monitoring/common/prometheus.yml
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+rule_files:                               # alerts.yml, alerts-drift.yml ...; none yet is fine
+  - /etc/monitoring/common/alerts.yml     # ApiDown, HighLatency, HighServerErrorRate for every API
+  - /etc/monitoring/bereket/alerts*.yml
+  - /etc/monitoring/fanuel/alerts*.yml
+  - /etc/monitoring/tehreem/alerts*.yml
+
+scrape_configs:
+  - job_name: members                     # each targets.yml sets its own `job` and `member` labels
+    file_sd_configs:
+      - files:                            # targets.yml; none yet is fine (nothing to scrape)
+          - /etc/monitoring/bereket/targets*.yml
+          - /etc/monitoring/fanuel/targets*.yml
+          - /etc/monitoring/tehreem/targets*.yml
+
+  - job_name: prometheus                  # Prometheus monitors itself too ("monitor your monitoring")
+    static_configs:
+      - targets: ["localhost:9090"]

@@ -1,0 +1,6 @@
+# What the shared Prometheus (monitoring/common/prometheus.yml) scrapes for bereket.
+# Read again automatically when this file changes - no restart needed.
+- targets: ["bereket-api:8010"]   # network alias of my api on store-sales-scrape (docker/bereket/docker-compose.yml)
+  labels:
+    job: bereket-api              # my alerts and dashboard select on it
+    member: bereket               # the API overview dashboard and the shared alerts select on it

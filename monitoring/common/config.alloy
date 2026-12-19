@@ -1,19 +1,25 @@
-// Grafana Alloy (the successor of Promtail): read the logs of this compose
-// project's containers from Docker and push them to Loki.
-// The api writes one JSON object per line; `level` becomes a Loki label so
-// Grafana can filter errors quickly ({service="api", level="ERROR"}).
+// Grafana Alloy (the successor of Promtail): ship the logs of every member's
+// containers to Loki. A container is collected when it has the Docker label
+//     store-sales.member: <member>
+// (set it in your own compose file). Loki labels: member, service (the compose
+// service name), container, and level for JSON lines - so Grafana can filter
+// {member="bereket", service="api", level="ERROR"}.
 
 discovery.docker "containers" {
   host = "unix:///var/run/docker.sock"
   filter {
     name   = "label"
-    values = ["com.docker.compose.project=bereket-monitoring"]
+    values = ["store-sales.member"]
   }
 }
 
 discovery.relabel "containers" {
   targets = []
 
+  rule {
+    source_labels = ["__meta_docker_container_label_store_sales_member"]
+    target_label  = "member"
+  }
   rule {
     source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
     target_label  = "service"

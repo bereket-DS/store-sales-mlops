@@ -11,24 +11,32 @@ Members: **Bereket**, **Fanuel**, **Tehreem**.
 
 ## What is shared, and what is not
 
-**Shared - exactly two things:**
+**Shared - three things:**
 
 1. `data/raw/` - the competition data, tracked once with DVC. Everyone pulls
    identical bytes; nobody re-downloads from Kaggle.
 2. `src/common/evaluate.py` - the frozen evaluation contract.
+3. **Logging and monitoring** - one stack for everyone (Prometheus, Grafana, Loki,
+   Alloy in `docker/common/`, config in `monitoring/common/`) and one Python module
+   for JSON logs + `/metrics` (`src/common/observability.py`). Each member plugs
+   their service in from their own folders; see
+   [monitoring/common/README.md](monitoring/common/README.md).
 
 **Not shared - everything else.** Each member writes their own data
-preparation, features, model, DVC pipeline, Dockerfile, compose file and
-monitoring setup, in their own folders, however they like.
+preparation, features, model, DVC pipeline, Dockerfile, compose file, alerts
+and dashboards, in their own folders, however they like.
 
 ```
 src/common/evaluate.py      <- shared. RMSLE + the train/valid split.
 data/raw/                   <- shared. DVC-tracked once.
+src/common/observability.py <- shared. JSON logs + /metrics for any FastAPI service.
+docker/common/              <- shared. the monitoring stack (Prometheus, Grafana, Loki, Alloy).
+monitoring/common/          <- shared. its config, the shared alerts and dashboard.
 
 src/<member>/               <- your code
 pipelines/<member>/         <- your dvc.yaml + params.yaml
 docker/<member>/            <- your Dockerfile + compose
-monitoring/<member>/        <- your prometheus/grafana/drift setup
+monitoring/<member>/        <- your targets.yml, alerts, dashboards, drift reports
 data/processed/<member>/     models/<member>/     reports/<member>/
 notebooks/<member>/
 ```
@@ -171,8 +179,9 @@ something (a lag < 16 days, not using the shared `rmsle`, a token in the code).
 
 ### Rules
 
-1. **Only touch your own folders.** Changes to `src/common/` are merged only
-   after all three agree (team agreement - not enforced by GitHub).
+1. **Only touch your own folders.** Changes to `src/common/`, `docker/common/`
+   and `monitoring/common/` are merged only after all three agree (team
+   agreement - not enforced by GitHub).
 2. **One `dvc.yaml` per member**, in your own `pipelines/<you>/`. Separate
    files mean separate `dvc.lock` files, which is why three people can commit
    to `main` without merge conflicts. Never put one at the repo root.

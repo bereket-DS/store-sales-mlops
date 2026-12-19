@@ -18,6 +18,7 @@ COPY docker/bereket/requirements-api.txt .
 RUN pip install -r requirements-api.txt
 
 COPY src/__init__.py src/__init__.py
+COPY src/common/__init__.py src/common/observability.py src/common/
 COPY src/bereket/__init__.py src/bereket/api.py src/bereket/jobs.py src/bereket/
 
 # don't run as root inside the container

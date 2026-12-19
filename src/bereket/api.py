@@ -43,7 +43,9 @@ of the forecast window against the last 16 days of real sales, on log1p scale -
 PSI < 0.1 stable, 0.1 - 0.25 moderate shift, > 0.25 large shift (Prometheus alert).
 
 Logs are one JSON object per line on stdout (request id, path, status, duration),
-ready for Loki; passwords and tokens are never logged.
+ready for Loki; passwords and tokens are never logged. Logging, /metrics and the
+request id come from the shared src/common/observability.py, and the shared stack
+(docker/common/docker-compose.yml) collects them together with the other members' services.
 """
 
 from __future__ import annotations
@@ -56,10 +58,8 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import threading
 import time
-import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,8 +68,9 @@ import numpy as np
 import pandas as pd
 from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Request
 from prometheus_client import Counter, Gauge, Histogram
-from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel, ConfigDict, Field
+
+from src.common import observability
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 log = logging.getLogger("bereket.api")
@@ -77,32 +78,9 @@ log = logging.getLogger("bereket.api")
 
 # ---------------------------------------------------------------- logging
 
-class JsonFormatter(logging.Formatter):
-    """One JSON object per log line - easy to search in Loki / Grafana."""
-
-    EXTRA = ("request_id", "method", "path", "status", "duration_ms", "event")
-
-    def format(self, record: logging.LogRecord) -> str:
-        entry = {
-            "time": dt.datetime.fromtimestamp(record.created, dt.timezone.utc).isoformat(timespec="milliseconds"),
-            "level": record.levelname,
-            "logger": record.name,
-            "service": "bereket-api",
-            "message": record.getMessage(),
-        }
-        entry.update({k: getattr(record, k) for k in self.EXTRA if hasattr(record, k)})
-        if record.exc_info:
-            entry["error"] = self.formatException(record.exc_info)
-        return json.dumps(entry)
-
-
 def setup_logging() -> None:
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(JsonFormatter())
-    root = logging.getLogger("bereket")
-    root.handlers[:] = [handler]
-    root.setLevel(logging.INFO)
-    root.propagate = False
+    """JSON lines on stdout for every "bereket.*" logger (the API and the worker)."""
+    observability.setup_logging(service="bereket-api", logger="bereket")
 
 
 # ---------------------------------------------------------------- metrics
@@ -347,26 +325,8 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
-# The default latency buckets start at 0.1 s - far too coarse for ~2 ms requests.
-LATENCY_BUCKETS = (0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5)
-Instrumentator(excluded_handlers=["/metrics"]).instrument(
-    app, latency_lowr_buckets=LATENCY_BUCKETS).expose(app, include_in_schema=False)
-
-
-@app.middleware("http")
-async def log_requests(request: Request, call_next):
-    """Give every request an id and log one JSON line with its status and duration."""
-    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
-    start = time.perf_counter()
-    response = await call_next(request)
-    duration_ms = round((time.perf_counter() - start) * 1000, 2)
-    response.headers["X-Request-ID"] = request_id
-    if request.url.path != "/metrics":   # Prometheus scrapes every few seconds - don't flood the logs
-        log.info("%s %s %s", request.method, request.url.path, response.status_code,
-                 extra={"event": "request", "request_id": request_id, "method": request.method,
-                        "path": request.url.path, "status": response.status_code,
-                        "duration_ms": duration_ms})
-    return response
+# Shared: GET /metrics (request count + latency) and a request id + JSON log line per request.
+observability.instrument(app, log)
 
 
 @app.get("/", include_in_schema=False)

@@ -624,7 +624,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (level) (count_over_time({service=\"api\", level=~\".+\"}[1m]))",
+          "expr": "sum by (level) (count_over_time({member=\"bereket\", service=\"api\", level=~\".+\"}[1m]))",
           "legendFormat": "{{level}}"
         }
       ],
@@ -656,7 +656,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service=\"api\"} | json"
+          "expr": "{member=\"bereket\", service=\"api\"} | json"
         }
       ],
       "fieldConfig": {
@@ -724,7 +724,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service=\"worker\"}"
+          "expr": "{member=\"bereket\", service=\"worker\"}"
         }
       ],
       "fieldConfig": {

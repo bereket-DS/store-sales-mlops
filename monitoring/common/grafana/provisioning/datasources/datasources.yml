@@ -1,4 +1,5 @@
 # Grafana loads these data sources at startup - no clicking in the UI.
+# Dashboards refer to them by uid: use "prometheus" and "loki" in yours.
 apiVersion: 1
 datasources:
   - name: Prometheus
