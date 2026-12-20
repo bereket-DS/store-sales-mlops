@@ -1,0 +1,105 @@
+# Fanuel's pipeline parameter reference
+
+features:
+  # Safe-lag configuration (src/common/evaluate.py)
+  horizon_days: 16                    # HORIZON_DAYS
+  min_safe_lag: 16                    # MIN_LAG = HORIZON_DAYS
+  rolling_shift: 16                   # all rolling stats use .shift(HORIZON_DAYS)
+
+  # Rolling windows in days (used in add_safe_rolling_features)
+  rolling_windows_days:
+    recent_mean_4w: 28
+    recent_mean_8w: 56
+    recent_mean_12w: 84
+
+  # Same-weekday rolling window (rows, not days)
+  weekday_rolling_weeks: 4            # recent_mean_dow: rolling(4) per day_of_week
+
+  # Log-target rolling windows
+  log_roll_windows_days:
+    log_roll_mean_28: 28
+    log_roll_mean_56: 56
+
+  # Zero-inflation window
+  zero_fraction_days: 56              # zero_frac_56: rolling(56)
+
+  # Transactions lag
+  transactions_lag_days: 16           # transactions_lag_16
+
+  # External data handling
+  oil_price_fill: ffill_then_bfill    # df["oil_price"].ffill().bfill()
+
+  # Holiday handling
+  holiday_types: [Holiday, Additional, Bridge, Transfer]
+  holiday_locales: [National, Regional, Local]
+  holiday_exclude_transferred: true   # drops rows where type==Holiday and transferred==True
+
+  # Target transform
+  target_transform: log1p             # np.log1p for train target, np.expm1 for inference
+
+  # Final feature count produced by build_features()
+  n_features: 17
+
+training:
+  # Frozen evaluation contract (from src/common/evaluate.py)
+  train_end: '2017-07-30'             # TRAIN_END
+  valid_start: '2017-07-31'           # VALID_START
+  valid_end: '2017-08-15'             # VALID_END
+  test_start: '2017-08-16'            # TEST_START
+  test_end: '2017-08-31'              # TEST_END
+
+  # Split behaviour
+  inner_holdout_days: null            # not used in current pipeline (no inner holdout)
+
+  # Early stopping
+  early_stopping_rounds: 50           # lgb.early_stopping(stopping_rounds=50)
+
+  # Categorical features passed to LightGBM
+  categorical_features: [store_nbr, family]
+
+  # Validation model hyperparameters (LGB_PARAMS in pipeline.py)
+  lightgbm:
+    objective: regression              # implicit default of LGBMRegressor
+    metric: rmse                       # eval_metric='rmse'
+    n_estimators: 1500
+    learning_rate: 0.1
+    num_leaves: 68
+    min_child_samples: 50
+    random_state: 42
+    verbose: -1
+
+  # Final full-data submission model (run_submission)
+  submission:
+    n_estimators: 1200
+    learning_rate: 0.1
+    num_leaves: 68
+    min_child_samples: 50
+    random_state: 42
+    verbose: -1
+
+monitoring:
+  # Drift analysis window (drift_report.py) and plot bins
+  reference_days: 56
+  drift_bins: 50
+
+  # Plots produced by pipeline.py and drift_report.py
+  plots:
+    - monitoring/fanuel/dataset_volumes.png
+    - monitoring/fanuel/sales_distribution.png
+    - monitoring/fanuel/feature_importance.png
+    - monitoring/fanuel/submission_distribution.png
+    - monitoring/fanuel/distribution_drift.png
+
+  # MLflow tracking (log_to_mlflow in pipeline.py)
+  mlflow:
+    experiment_name: store-sales-fanuel                    # MLFLOW_EXPERIMENT
+    author: fanuel                                         # AUTHOR
+    run_name_prefix: lgbm-advanced-features-               # f"lgbm-advanced-features-{int(time.time())}"
+    model_name: lgbm_model                                 # name="lgbm_model"
+    registered_model_name: store-sales-fanuel-lgbm-advanced
+    artifact_path: monitoring_plots                        # artifact_path="monitoring_plots"
+
+paths:
+  data_dir: data/raw
+  output_dir: data/processed/fanuel
+  monitoring_dir: monitoring/fanuel
