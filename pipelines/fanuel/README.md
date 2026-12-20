@@ -6,6 +6,14 @@ The pipeline strictly adheres to the team's **Frozen Contract** (`src/common/eva
 
 ---
 
+### 📁 Files in this directory
+
+- `dvc.yaml` — DVC stage definitions (`validate`, `submit`)
+- `dvc.lock` — locked stage state
+- `params.yaml` — parameter reference for the pipeline
+- `README.md` — this documentation
+---
+
 ## 🛠️ Prerequisites
 
 Before running the pipeline, ensure your virtual environment is activated and dependencies are installed. Run these from the repository root:
@@ -45,7 +53,26 @@ To run only a specific stage (e.g., validation):
 ```bash
 dvc repro pipelines/fanuel/dvc.yaml:validate
 ```
-## 🧠 Feature Engineering & Model Architecture
+## ⚙️ Pipeline Parameters (`params.yaml`)
+
+The `params.yaml` file in this directory documents the pipeline configuration used by Fanuel's LightGBM workflow. It mirrors the current code defaults in `src/fanuel/pipeline.py`, `src/fanuel/feature_engineering.py`, and `src/common/evaluate.py`.
+
+### What it contains
+
+| Section | Description |
+| :--- | :--- |
+| `features` | Safe-lag settings: 16-day shift, 4/8/12-week rolling windows, 56-day zero fraction, lagged transactions, oil fill, holiday filtering, and `log1p` target transform |
+| `training` | Frozen contract dates (`2017-07-30` / `2017-07-31` / `2017-08-15`), early stopping, categorical features, and LightGBM hyperparameters for validation and submission |
+| `monitoring` | Drift reference window, plot list, and MLflow experiment / registered model metadata |
+| `paths` | `data/raw`, `data/processed/fanuel`, and `monitoring/fanuel` locations |
+
+### How to view the current values
+
+```bash
+cat pipelines/fanuel/params.yaml
+```
+
+## 🧠 Feature Engineering and Model Architecture
 
 The underlying Python code lives in src/fanuel/. The pipeline is built around these key strategies:
 
@@ -99,7 +126,7 @@ dvc repro pipelines/fanuel/dvc.yaml
 dvc push
 
 # 3. Commit code and DVC lock file to Git
-git add src/fanuel pipelines/fanuel docker/fanuel
+git add src/fanuel pipelines/fanuel docker/fanuel monitoring/fanuel
 git commit -m "feat(fanuel): update pipeline and metrics"
 git push origin <your-branch-name>
 ```
