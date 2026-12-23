@@ -12,12 +12,12 @@ def predict_sales(
         onpromotion: int,
         year: int = 2017,
         month: int = 8,
-        day: int = 15,
+        day: int = 16,
         weekday: int = 1,
-        recent_mean_4w: float = 4500.5,
-        recent_mean_8w: float = 4400.0,
-        recent_mean_12w: float = 4300.0,
-        recent_mean_dow: float = 4600.2,
+        recent_mean_4w: float = 3800.0,
+        recent_mean_8w: float = 3900.0,
+        recent_mean_12w: float = 4000.0,
+        recent_mean_dow: float = 4100.0,
         is_holiday: int = 0
 ) -> dict:
     """
